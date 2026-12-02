@@ -256,3 +256,50 @@ async def test_mongo_예비_주소가_없거나_비었거나_스위치가_꺼지
         assert got.source == "mongo:data.oee count={}"
         [(url, kwargs)] = opened
         assert url == "mongodb://h:27017" and kwargs == {"serverSelectionTimeoutMS": 5000}
+
+
+# ── 첫 요청 무응답(R3-5z ㉚) — 서버를 고른 뒤 첫 질의에 답이 없으면 원 실패 ──
+
+def test_mongo_무응답_판정은_답이_없는_것까지이고_대상의_답은_아니다():
+    from pymongo.errors import AutoReconnect, ConfigurationError, NetworkTimeout, NotPrimaryError, OperationFailure, WaitQueueTimeoutError
+    from src.infrastructure.mongo_reader import no_answer
+
+    for silent in (NetworkTimeout("h:27017: timed out"), AutoReconnect("h:27017: connection closed"), _unreachable()):
+        assert no_answer(silent), silent
+    for answered in (NotPrimaryError("not primary"), OperationFailure("Authentication failed.", code=18), ConfigurationError("bad uri"),
+                     WaitQueueTimeoutError("pool full"), ValueError("x")):
+        assert not no_answer(answered), answered
+
+
+async def test_mongo_고른_서버가_첫_질의에_답이_없으면_프록시로_읽고_고정한다():
+    from pymongo.errors import AutoReconnect, NetworkTimeout
+
+    for silent in (NetworkTimeout("h:27017: timed out"), AutoReconnect("h:27017: connection closed")):
+        origin, pins = _Raising(silent), set()
+        reader, opened = _fallback_mongo(origin, {"data": _FakeDatabase([{"i": 1}])}, pins=pins)
+        got = await reader.count("oee", {})
+        assert got.status == "ok" and got.data == 1 and got.source == "mongo:data.oee count={} · 경로=프록시", silent
+        assert pins == {("mx/gumi", "mongo")} and origin.calls == 1
+
+
+class _MongoBreaks:
+    """처음엔 그 DB로 답하고, `broken`을 켜면 질의마다 그 오류 — 원이 한 번 답한 뒤에 느려진 것."""
+
+    def __init__(self, database, exc):
+        self._database, self._raising, self.broken = database, _Raising(exc), False
+
+    def __getitem__(self, name):
+        return self._raising if self.broken else {"data": self._database}[name]
+
+
+async def test_mongo_원이_한_번_답한_뒤의_시간_초과는_대체하지_않는다():
+    from pymongo.errors import NetworkTimeout
+
+    origin, pins = _MongoBreaks(_FakeDatabase([{"i": 1}]), NetworkTimeout("h:27017: timed out")), set()
+    reader, opened = _fallback_mongo(origin, {"data": _FakeDatabase([])}, pins=pins)
+    assert (await reader.count("oee", {})).source == "mongo:data.oee count={} · 경로=원"
+    origin.broken = True
+    got = await reader.count("oee", {})
+    assert got.status == "error" and got.error == "NetworkTimeout: h:27017: timed out" and got.source.endswith(" · 경로=원")
+    assert pins == set() and [u for u, _ in opened] == ["mongodb://h:27017"]
+

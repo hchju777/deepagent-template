@@ -211,6 +211,8 @@ class _ByBase:
     def _answer(self, url):
         _ByBase.called.append(url)
         out = next(v for k, v in _ByBase.plan.items() if url.startswith(k))
+        if isinstance(out, list):                                                         # 차례로 — 처음엔 답하고 다음엔 아닌 것
+            out = out.pop(0)
         if isinstance(out, BaseException):
             raise out
         return out
@@ -259,7 +261,7 @@ async def test_rest_둘_다_실패하면_두_오류를_다_든_실패이고_대�
     assert got.status == "error" and got.error == "ProxyAlsoFailed: 원 ConnectError: origin refused → 프록시 ConnectError: proxy refused"
     assert got.source == "rest:lines GET /api/v1/lines {} · 경로=프록시"
     for answered in (httpx.Response(404, text="no route"), httpx.Response(401, text="unauthorized"), httpx.Response(403, text="forbidden"),
-                     httpx.ReadTimeout("read timed out")):
+                     httpx.Response(503, text="unavailable"), httpx.RemoteProtocolError("illegal header line")):
         pins = set()
         prober = _proxied(monkeypatch, clock, {ORIGIN: answered, PROXY: httpx.Response(200, json={})}, pins=pins)
         got = await prober.query("lines", {})
@@ -274,3 +276,46 @@ async def test_rest_예비_주소가_없거나_비었거나_스위치가_꺼지�
         got = await prober.query("lines", {})
         assert got.status == "error" and got.error == "ConnectError: refused" and got.source == "rest:lines GET /api/v1/lines {}"
         assert _ByBase.called == [ORIGIN + "/api/v1/lines"] and _ByBase.made[0]["timeout"] == 10.0
+
+
+# ── 첫 요청 무응답(R3-5z ㉚) — 붙었지만 첫 요청에 답이 없으면 원 실패 ──
+
+def test_rest_무응답_판정은_답이_없는_것까지이고_대상이_무언가_보낸_것은_아니다():
+    import httpx
+    from src.infrastructure.rest_prober import no_answer
+
+    for silent in (httpx.ReadTimeout("read timed out"), httpx.WriteTimeout("write timed out"),
+                   httpx.RemoteProtocolError("Server disconnected without sending a response."),
+                   httpx.ReadError("[Errno 104] Connection reset by peer"), httpx.WriteError("broken pipe"),
+                   httpx.ConnectError("[Errno 111] Connection refused"), httpx.ConnectTimeout("timed out")):
+        assert no_answer(silent), silent
+    for answered in (httpx.RemoteProtocolError("illegal header line"), httpx.ProxyError("407 Proxy Authentication Required"),
+                     httpx.LocalProtocolError("bad request line"), httpx.PoolTimeout("pool"), ValueError("x")):
+        assert not no_answer(answered), answered
+
+
+async def test_rest_원이_첫_요청에_답이_없으면_프록시_접두어로_부르고_고정한다(clock, monkeypatch):
+    import httpx
+    for silent in (httpx.ReadTimeout("read timed out"), httpx.RemoteProtocolError("Server disconnected without sending a response."),
+                   httpx.ReadError("[Errno 104] Connection reset by peer")):
+        pins = set()
+        prober = _proxied(monkeypatch, clock, {ORIGIN: silent, PROXY: httpx.Response(200, json={"ok": 1})}, pins=pins)
+        got = await prober.query("lines", {})
+        assert got.status == "ok" and got.source == "rest:lines GET /api/v1/lines {} · 경로=프록시", silent
+        assert _ByBase.called == [ORIGIN + "/api/v1/lines", PROXY + "/api/v1/lines"] and pins == {("mx/gumi", "rest")}
+
+
+async def test_rest_원이_한_번_답한_뒤의_읽기_타임아웃은_대체하지_않고_접속_단계_실패는_대체한다(clock, monkeypatch):
+    import httpx
+    for first in (httpx.Response(200, json=[]), httpx.Response(404, text="no route")):                # 4xx도 답이다
+        for dead in (httpx.ConnectError("[Errno 111] Connection refused"), httpx.ConnectTimeout("timed out")):
+            pins = set()
+            prober = _proxied(monkeypatch, clock, {ORIGIN: [first, httpx.ReadTimeout("read timed out"), dead], PROXY: httpx.Response(200, json={})},
+                              pins=pins)
+            assert (await prober.query("lines", {})).source.endswith(" · 경로=원")
+            got = await prober.query("lines", {})
+            assert got.status == "error" and got.error == "ReadTimeout: read timed out" and got.source.endswith(" · 경로=원"), first
+            assert _ByBase.called == [ORIGIN + "/api/v1/lines"] * 2 and pins == set()
+            again = await prober.query("lines", {})                                          # 원이 죽은 것은 답한 뒤라도 대체한다
+            assert again.status == "ok" and again.source.endswith(" · 경로=프록시") and pins == {("mx/gumi", "rest")}, dead
+

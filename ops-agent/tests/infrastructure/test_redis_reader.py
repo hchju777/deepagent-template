@@ -119,7 +119,8 @@ async def test_redis_둘_다_실패하면_두_오류를_다_든_실패이고_대
     assert got.error == ("ProxyAlsoFailed: 원 ConnectionError: Error 111 connecting to h:6379. Connection refused. → "
                          "프록시 ConnectionError: Error 111 connecting to p:16379. Connection refused.")
     for answered in (rx.AuthenticationError("invalid username-password pair"), rx.ResponseError("NOPERM this user has no permissions"),
-                     rx.TimeoutError("Timeout reading from socket"),
+                     rx.AuthorizationError("NOPERM"), rx.BusyLoadingError("Redis is loading the dataset in memory"),
+                     rx.ConnectionError("max number of clients reached"),
                      rx.AuthenticationError("Error connecting to h:6379: invalid password")):   # 인증은 글에 connecting to가 들어도 답이다
         pins = set()
         reader, opened = _fallback_reader(_Down(answered), _Client({"k": "v"}), pins=pins)
@@ -137,3 +138,60 @@ async def test_redis_예비_주소가_없거나_비었거나_스위치가_꺼지
         assert got.source == "redis:redis://h:6379/0:k"                                  # 경로 표시 없음 — 옛 녹화와 같은 글자
         [(url, kwargs)] = opened.opened
         assert url == "redis://h:6379" and kwargs["socket_connect_timeout"] == 5 and "retry" not in kwargs
+
+
+# ── 첫 요청 무응답(R3-5z ㉚) — 붙었지만 첫 명령에 답이 없으면 원 실패 ──
+
+def test_redis_무응답_판정은_붙은_뒤_답이_없는_것까지이고_대상의_답은_아니다():
+    from redis import exceptions as rx
+    from src.infrastructure.redis_reader import no_answer
+
+    for silent in (rx.TimeoutError("Timeout reading from h:6379"), rx.ConnectionError("Connection closed by server."),
+                   rx.ConnectionError("Error while reading from h:6379 : (104, 'Connection reset by peer')"),
+                   rx.TimeoutError("Timeout connecting to server"), _refused()):
+        assert no_answer(silent), silent
+    for answered in (rx.AuthenticationError("invalid username-password pair"), rx.AuthorizationError("NOPERM"),
+                     rx.BusyLoadingError("Redis is loading the dataset in memory"), rx.ConnectionError("max number of clients reached"),
+                     rx.ResponseError("WRONGTYPE"), rx.DataError("bad value"), ValueError("x")):
+        assert not no_answer(answered), answered
+
+
+async def test_redis_원이_붙고_첫_명령에_답이_없으면_프록시로_읽고_고정한다():
+    from redis import exceptions as rx
+
+    for silent in (rx.TimeoutError("Timeout reading from h:6379"), rx.ConnectionError("Connection closed by server.")):
+        origin, pins = _Down(silent), set()
+        reader, opened = _fallback_reader(origin, _Client({"k": "v"}), pins=pins)
+        got = await reader.get("k")
+        assert got.status == "ok" and got.data == {"type": "string", "value": "v"}, silent
+        assert got.source == "redis:redis://h:6379/0:k · 경로=프록시" and pins == {("mx/gumi", "redis")} and origin.calls == 1
+        again = await reader.get("k")
+        assert again.source.endswith(" · 경로=프록시") and origin.calls == 1                          # 고정 — 원을 다시 안 친다
+
+
+class _Breaks:
+    """처음엔 그 클라이언트로 답하고, `broken`을 켜면 모든 명령이 그 오류 — 원이 한 번 답한 뒤에 느려진 것."""
+
+    def __init__(self, client, exc):
+        self._client, self._exc, self.broken = client, exc, False
+
+    def __getattr__(self, name):
+        if not self.broken:
+            return getattr(self._client, name)
+
+        async def fail(*args, **kwargs):
+            raise self._exc
+        return fail
+
+
+async def test_redis_원이_한_번_답한_뒤의_읽기_시간_초과는_대체하지_않는다():
+    from redis import exceptions as rx
+
+    origin, pins = _Breaks(_Client({"k": "v"}), rx.TimeoutError("Timeout reading from h:6379")), set()
+    reader, opened = _fallback_reader(origin, _Client({"k": "v"}), pins=pins)
+    assert (await reader.get("k")).source == "redis:redis://h:6379/0:k · 경로=원"
+    origin.broken = True
+    got = await reader.get("k")
+    assert got.status == "error" and got.error == "TimeoutError: Timeout reading from h:6379" and got.source.endswith(" · 경로=원")
+    assert pins == set() and [u for u, _ in opened.opened] == ["redis://h:6379"]
+

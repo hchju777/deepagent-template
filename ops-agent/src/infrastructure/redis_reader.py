@@ -16,6 +16,9 @@
 
 `proxy_url`이 있고 스위치가 켜졌으면 원 주소가 소켓 연결에서 실패할 때 그 주소로 다시 읽는다(`infrastructure/fallback.py`). 원 주소는 그때만 접속 3초·재시도
 0 — redis-py는 연결 실패를 기본으로 몇 번 다시 시도해, 원이 죽어 있으면 그 시간이 걷기 상한을 먹는다.
+
+원이 붙고 나서 첫 명령에 답하지 않아도(R3-5z ㉚ — 사내 세 사이트) 같다. redis-py는 접속 직후 인증·DB 선택·`CLIENT SETINFO`를 보내고 그 답을 읽으므로 이 무응답은
+`Timeout reading from …`·`Connection closed by server.`로 나온다 — 글에 "connecting to"가 없어 접속 단계 판정에 안 걸린다.
 """
 from typing import Any
 
@@ -37,6 +40,18 @@ def connect_failure(exc: BaseException) -> bool:
     if isinstance(exc, (rx.AuthenticationError, getattr(rx, "AuthorizationError", rx.AuthenticationError))):
         return False
     return isinstance(exc, (rx.ConnectionError, rx.TimeoutError)) and "connecting to" in str(exc)
+
+
+def no_answer(exc: BaseException) -> bool:
+    """답이 없다 — 접속 단계 실패에 더해 붙은 뒤의 읽기 시간 초과·서버가 끊음·읽다 끊김. `ConnectionError` 하위라도 대상이 답한 것은 뺀다: 인증·권한,
+    LOADING(`BusyLoadingError`), 서버 글 `max number of clients reached`(redis-py가 응답을 `ConnectionError`로 바꾼다)."""
+    from redis import exceptions as rx
+
+    if isinstance(exc, (rx.AuthenticationError, getattr(rx, "AuthorizationError", rx.AuthenticationError), rx.BusyLoadingError)):
+        return False
+    if isinstance(exc, rx.ConnectionError) and "max number of clients" in str(exc):
+        return False
+    return isinstance(exc, (rx.ConnectionError, rx.TimeoutError))
 
 
 def _from_url(url: str, **kwargs) -> Any:
@@ -88,8 +103,9 @@ class RealRedisReader(RedisReaderPort):
                 setattr(self, name, None)
 
     async def _read(self, source: str, read) -> tuple[Any, str]:
-        """원 → (접속 단계 실패면) 프록시. → (읽은 것, 경로 표시가 붙은 source). 실패는 그대로 올린다 — 부르는 쪽이 `failed`로 바꾼다."""
-        got, proxy = await self._route.attempt(lambda on_proxy: read(self._connect(on_proxy)), connect_failure=connect_failure)
+        """원 → (접속 단계 실패거나 원이 아직 답한 적 없는 무응답이면) 프록시. → (읽은 것, 경로 표시가 붙은 source). 실패는 그대로 올린다 — 부르는 쪽이 `failed`로 바꾼다."""
+        got, proxy = await self._route.attempt(lambda on_proxy: read(self._connect(on_proxy)), connect_failure=connect_failure,
+                                               no_answer=no_answer)
         return got, source + self._route.mark(proxy)
 
     def _failed(self, exc: BaseException, source: str) -> ProbeResult:

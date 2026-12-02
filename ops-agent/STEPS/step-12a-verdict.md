@@ -2762,3 +2762,29 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - 판정이 사람에게 닿는 경로(보고서·이벤트·메일)는 12b. 지금은 CLI 출력과 `--trace`의 `summary.md`뿐이다.
 - `ask`(사람에게 묻기)는 13. `Decision`에 자리를 안 만들었다 — 만들면 route가 END로 흘려보내는 구멍이 생긴다.
 - 판정이 케이스 저장소에 남지 않는다(12b가 보고서와 함께 정한다).
+
+#### R3-5z ㉚ (12-02) ✅ — 프록시 예비 접속 5: 원이 아직 답한 적 없으면 무응답도 원 실패 (사람 요청 12-02, 실접속 판)
+
+- 실접속 판: 세 사이트의 redis와 두 사이트의 kafka가 접속은 받고 답하지 않았다(프록시는 모두 정상). 접속 단계만 보던 판정이 이것을 "닿았다"로 봤다. kafka는 ㉛.
+- `Route`: 경로(어댑터) 하나 동안 `answered`를 기억한다 — 원 경로의 읽기 하나가 끝나거나, 대상이 오류로 답하면(접속 실패도 무응답도 아닌 예외) 참. `attempt(…, no_answer=)`는
+  원이 아직 답한 적 없을 때 무응답도 접속 단계 실패처럼 고정 → 프록시 한 번(둘 다 실패면 두 오류). 한 번 답한 뒤의 무응답은 그대로 실패 — 대상이 느린 것이고 프록시도 같은
+  대상에 닿는다. 고정·경로 표시·스위치·예비 없음은 그대로. 판정 함수를 안 주면(kafka) 지금과 같다.
+- 판정 함수 `no_answer`(접속 단계 실패를 포함한다):
+  - redis: `ConnectionError`·`TimeoutError` — 붙은 뒤 첫 명령(접속 직후의 인증·DB 선택·`CLIENT SETINFO` 포함)의 `Timeout reading from …`·`Connection closed by server.`·
+    `Error while reading from …`. 대상의 답은 뺀다: `AuthenticationError`·`AuthorizationError`·`BusyLoadingError`(LOADING)·서버 글 `max number of clients reached`.
+  - mongo: `AutoReconnect` 계열(서버 선택 타임아웃·`NetworkTimeout`·연결 닫힘). `NotPrimaryError`는 그 하위지만 대상의 답이라 뺀다. 인증·권한(`OperationFailure`)과
+    연결 풀 대기(`WaitQueueTimeoutError`)는 아니다.
+  - rest: `ConnectError`·`ConnectTimeout`·`ReadTimeout`·`WriteTimeout`·`ReadError`·`WriteError`, `RemoteProtocolError`는 `without sending a response`만(깨진 응답은 대상이
+    보낸 것). 4xx·5xx는 예외가 아닌 응답이라 답으로 친다. 프록시 오류·연결 풀 시간 초과는 아니다.
+- 타임아웃은 그대로다: redis 원 읽기 5초(접속 3초·재시도 0), rest 원 읽기 `timeout_s`(기본 10초), mongo 원 서버 선택 3초.
+- 실제 소비자 확인(실제 redis-py·httpx, 로컬): 접속만 받고 답 안 하는 서버와 받자마자 끊는 서버를 원으로, 진짜 `redis-server`와 로컬 HTTP 서버를 프록시로 띄웠다.
+  - redis 무응답 → 5.0초 뒤 `경로=프록시`로 값, 고정, 다음 읽기는 원을 안 친다. 받자마자 끊음 → 0.0초에 프록시.
+  - 스위치 끔 → `TimeoutError: Timeout reading from …`·`ConnectionError: Connection closed by server.`, 경로 표시 없는 `source` — 지금과 같다.
+  - rest 무응답(`timeout_s=4`) → 4.1초 뒤 프록시, 받자마자 끊음 → 0.0초에 프록시. 진짜 redis를 원으로 읽으면 `경로=원`이고 그 경로는 답한 것으로 남는다.
+- 테스트 먼저(RED → GREEN): 공용 경로(답한 적 없는 무응답 → 프록시·고정·둘 다 실패 / 답한 뒤의 무응답은 그대로·오류로 답한 것도 답·접속 단계 실패는 언제든 / 예비 없음·
+  스위치 끔·판정 없음은 지금과 같다) / 자원마다 판정 함수의 표, 첫 요청 무응답 → 프록시, 한 번 답한 뒤의 시간 초과는 그대로. 첫 요청의 읽기 시간 초과를 "대상의 답"으로
+  박아 둔 기존 테스트 둘(redis·rest)은 규칙이 바뀌어 고쳤다 — 그 자리에 LOADING·권한·연결 수 초과(redis), 503·깨진 응답(rest)을 넣었다. 스윕 +17(1758) — 공용 경로의 판정
+  줄에 걸린 사례 하나의 앵커를 옮겼고(같은 변이), 읽기 시간 초과 사례 둘(redis·rest)은 "한 번 답한 뒤" 테스트를 더 본다. 스윕에서 "rest 접속 타임아웃은
+  대체 안 한다"가 초록이 됐다 — 첫 요청에서는 무응답 규칙이 접속 타임아웃도 덮어 그 변이가 가려진다. rest의 "한 번 답한 뒤" 테스트에 답한 뒤의 접속 실패(거부·
+  접속 타임아웃)는 대체한다는 것을 넣고 그 사례가 이 테스트를 보게 했다.
+

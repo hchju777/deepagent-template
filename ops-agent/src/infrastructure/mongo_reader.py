@@ -19,6 +19,9 @@
 `proxy_url`이 있고 스위치가 켜졌으면 원 주소가 서버를 못 고를 때(연결 거부·이름 해석·접속 타임아웃) 그 주소로 다시 읽는다(`infrastructure/fallback.py`).
 원 주소는 그때만 서버 선택·접속 3초. 프록시 경로에서 멤버 탐색이 원 주소로 돌아가는지는 사람이 실측한다 — 그 결과에 따라 프록시 경로에만 직접 접속 옵션을 둔다.
 그전에는 프록시 경로의 실패 글(멤버 주소가 든 토폴로지 설명)을 그대로 남긴다.
+
+접속만 받고 답하지 않는 주소는 모니터의 hello가 실패해 서버 선택 타임아웃이 된다. 서버를 고른 뒤 첫 질의에서 끊기거나 시간이 다하는 것(`AutoReconnect`·
+`NetworkTimeout`)도 원이 아직 답한 적이 없으면 원 실패로 본다(R3-5z ㉚).
 """
 from datetime import datetime
 from typing import Any
@@ -77,6 +80,14 @@ def connect_failure(exc: BaseException) -> bool:
     return isinstance(exc, ServerSelectionTimeoutError)
 
 
+def no_answer(exc: BaseException) -> bool:
+    """답이 없다 — 서버를 못 골랐거나 고른 서버가 질의에 답하지 않았다(`AutoReconnect` 계열: 연결 닫힘·`NetworkTimeout`). `NotPrimaryError`는 그 하위지만
+    대상이 답한 것이고, 인증·권한(`OperationFailure`)도 답이다. 대기열 시간 초과(`WaitQueueTimeoutError`)는 우리 쪽 연결 풀 일이라 뺀다."""
+    from pymongo.errors import AutoReconnect, NotPrimaryError
+
+    return isinstance(exc, AutoReconnect) and not isinstance(exc, NotPrimaryError)
+
+
 def _async_client(url: str, **kwargs) -> Any:
     from pymongo import AsyncMongoClient
     return AsyncMongoClient(url, **kwargs)
@@ -120,7 +131,7 @@ class RealMongoReader(MongoReaderPort):
 
     async def _read(self, read) -> tuple[Any, str]:
         """원 → (서버를 못 골랐으면) 프록시. → (읽은 것, `source` 끝 경로 표시). 실패는 그대로 올린다."""
-        got, proxy = await self._route.attempt(lambda on_proxy: read(self._db(on_proxy)), connect_failure=connect_failure)
+        got, proxy = await self._route.attempt(lambda on_proxy: read(self._db(on_proxy)), connect_failure=connect_failure, no_answer=no_answer)
         return got, self._route.mark(proxy)
 
     def _failed(self, exc: BaseException, source: str) -> ProbeResult:

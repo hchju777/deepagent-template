@@ -87,3 +87,56 @@ async def test_프록시가_없거나_빈_값이거나_스위치가_꺼지면_�
             await route.attempt(run, connect_failure=_refused)
         assert calls == ["원"] and route.mark(False) == "" and route.mark(True) == "" and not route.on_proxy
     assert pins == {("mx/gumi", "redis")}
+
+
+# ── 첫 요청 무응답(R3-5z ㉚) — 붙었지만 답이 없는 것은 원이 아직 한 번도 답하지 않았을 때만 원 실패 ──
+
+class _Silent(Exception):
+    pass
+
+
+def _silent(exc):
+    return isinstance(exc, _Silent)
+
+
+async def test_원이_아직_답한_적이_없으면_무응답도_원_실패로_보고_고정해_프록시로_한_번_더():
+    pins = set()
+    route = Route("mx/gumi", "redis", "redis://p:1", pinned=pins)
+    run, calls = _runner(_Silent("Timeout reading from h:6379"))
+    assert await route.attempt(run, connect_failure=_refused, no_answer=_silent) == ("proxy-ok", True) and calls == ["원", "프록시"]
+    assert pins == {("mx/gumi", "redis")} and route.on_proxy and route.mark(True) == " · 경로=프록시"
+    other = Route("mx/sevt", "redis", "redis://p:1", pinned=pins)
+    run, calls = _runner(_Silent("Connection closed by server."), _Refused("proxy refused"))
+    with pytest.raises(ProxyAlsoFailed) as both:
+        await other.attempt(run, connect_failure=_refused, no_answer=_silent)
+    assert str(both.value) == "원 _Silent: Connection closed by server. → 프록시 _Refused: proxy refused" and other.on_proxy
+
+
+async def test_원이_한_번_답한_뒤의_무응답은_대체하지_않고_오류로_답한_것도_답이다():
+    for first in ("origin-ok", _Answered("NOAUTH")):
+        pins = set()
+        route = Route("mx/gumi", "redis", "redis://p:1", pinned=pins)
+        run, _ = _runner(first)
+        try:
+            await route.attempt(run, connect_failure=_refused, no_answer=_silent)
+        except _Answered:
+            pass
+        run, calls = _runner(_Silent("Timeout reading from h:6379"))
+        with pytest.raises(_Silent):
+            await route.attempt(run, connect_failure=_refused, no_answer=_silent)
+        assert calls == ["원"] and pins == set() and not route.on_proxy, first          # 대상이 느린 것 — 같은 문을 다른 길로 안 두드린다
+        run, calls = _runner(_Refused("refused"))                                        # 접속 단계 실패는 지금처럼 언제든
+        assert await route.attempt(run, connect_failure=_refused, no_answer=_silent) == ("proxy-ok", True) and calls == ["원", "프록시"], first
+
+
+async def test_무응답도_프록시가_없거나_스위치가_꺼지면_지금과_같고_판정을_안_주면_접속_단계만_본다():
+    for route in (Route("mx/gumi", "redis", None, pinned=set()), Route("mx/gumi", "redis", "redis://p:1", enabled=False, pinned=set())):
+        run, calls = _runner(_Silent("Timeout reading from h:6379"))
+        with pytest.raises(_Silent):
+            await route.attempt(run, connect_failure=_refused, no_answer=_silent)
+        assert calls == ["원"] and not route.on_proxy and route.mark(False) == ""
+    route = Route("mx/gumi", "kafka", ["p:9092"], pinned=set())
+    run, calls = _runner(_Silent("closed"))
+    with pytest.raises(_Silent):
+        await route.attempt(run, connect_failure=_refused)
+    assert calls == ["원"] and not route.on_proxy

@@ -1,10 +1,16 @@
-"""프록시 예비 접속(R3-5z ㉔ — 사람 요청 11-18). 사이트 config의 접속마다 `proxy_` 예비 주소를 둔다 — 원 주소가 먼저, 원 주소가 **접속 단계에서** 실패하면
-프록시, 프록시도 실패하면 실패.
+"""프록시 예비 접속(R3-5z ㉔ — 사람 요청 11-18). 사이트 config의 접속마다 `proxy_` 예비 주소를 둔다 — 원 주소가 먼저, 원 주소가 **접속 단계에서** 실패하거나
+**첫 요청에 답하지 못하면**(㉚) 프록시, 프록시도 실패하면 실패.
 
 ## 왜 접속 단계 실패만 대체하나
 
 키 없음·404·인증 실패·권한 없음은 대상이 **답한** 것이다. 다른 길로 같은 문을 다시 두드리면 같은 답이거나, 답이 갈려 사실이 흐려진다. 연결 거부·접속 타임아웃·
 이름 해석 실패만이 "이 길로는 못 닿았다"이다. 어느 예외가 그것인지는 라이브러리마다 달라 어댑터가 판정 함수를 댄다.
+
+## 왜 무응답은 원이 아직 답한 적이 없을 때만인가(㉚)
+
+사내 실접속에서 원 주소가 접속은 받고 아무것도 답하지 않았다(읽기 시간 초과, 연결 닫힘) — 접속 단계만 보면 이것도 "닿았다"가 된다. 그래서 원이 이 경로에서
+한 번도 답하지 않았으면 무응답도 "못 닿았다"로 본다. 한 번이라도 답했으면(오류로 답했어도) 길은 열려 있는 것이고, 그 뒤의 시간 초과는 대상이 느린 것이다 —
+프록시도 같은 대상에 닿으니 같은 시간을 한 번 더 쓸 뿐이다. 답했는지는 경로(어댑터) 하나 동안만 기억한다 — 어댑터는 케이스마다 새로 만들어진다.
 
 ## 왜 (사이트, 자원)을 프로세스 안에서 고정하나
 
@@ -56,6 +62,7 @@ class Route:
         self.site, self.resource, self.proxy = site, resource, proxy
         self.enabled = enabled
         self._pinned = PINNED if pinned is None else pinned
+        self.answered = False
 
     @property
     def armed(self) -> bool:
@@ -71,18 +78,25 @@ class Route:
             return ""
         return " · 경로=프록시" if proxy else " · 경로=원"
 
-    async def attempt(self, run: Callable[[bool], Awaitable[T]], *, connect_failure: Callable[[BaseException], bool]) -> tuple[T, bool]:
-        """`run(프록시인가)` → (결과, 프록시로 읽었나). 원의 접속 단계 실패만 고정하고 프록시로 한 번 더. 그 밖의 예외는 그대로 올린다 — 어댑터의 최외곽이
-        `ProbeResult.failed`로 바꾼다."""
+    async def attempt(self, run: Callable[[bool], Awaitable[T]], *, connect_failure: Callable[[BaseException], bool],
+                      no_answer: Callable[[BaseException], bool] | None = None) -> tuple[T, bool]:
+        """`run(프록시인가)` → (결과, 프록시로 읽었나). 원의 접속 단계 실패와, 원이 아직 답한 적이 없을 때의 무응답(`no_answer`)만 고정하고 프록시로 한 번 더.
+        그 밖의 예외는 그대로 올린다 — 어댑터의 최외곽이 `ProbeResult.failed`로 바꾼다."""
         if self.on_proxy:
             return await run(True), True
         try:
-            return await run(False), False
+            got = await run(False)
         except Exception as exc:
-            if not self.armed or not connect_failure(exc):
+            dead = connect_failure(exc)
+            silent = no_answer is not None and no_answer(exc)
+            if not dead and not silent:
+                self.answered = True                    # 오류로라도 대상이 답했다(인증·권한·4xx 같은 것)
+            if not self.armed or not (dead or (silent and not self.answered)):
                 raise
             self._pinned.add((self.site, self.resource))
             try:
                 return await run(True), True
             except Exception as again:
                 raise ProxyAlsoFailed(exc, again) from again
+        self.answered = True
+        return got, False

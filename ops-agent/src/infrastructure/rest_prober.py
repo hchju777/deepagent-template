@@ -22,6 +22,9 @@ POST가 필요한 API가 있다(조회 조건이 복잡하면 body로 받는다)
 
 `proxy_base_url`이 있고 스위치가 켜졌으면 원 주소가 접속 단계에서 실패할 때(`ConnectError`·`ConnectTimeout`) `proxy_base_url + spec.path`로 다시 부른다
 (`infrastructure/fallback.py`). 4xx·5xx는 대상이 답한 것이라 대체하지 않는다. 원 주소는 그때만 접속 3초 — 읽기 타임아웃은 그대로다.
+
+원이 아직 답한 적이 없으면 첫 요청의 무응답(읽기 타임아웃, 응답 없이 끊김, 읽다 끊김)도 원 실패다(R3-5z ㉚). 한 번 답한 뒤의 읽기 타임아웃은 대상이 느린 것이라
+그대로 실패다.
 """
 import os
 from typing import Any, Mapping
@@ -108,6 +111,16 @@ def connect_failure(exc: BaseException) -> bool:
     return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
 
+def no_answer(exc: BaseException) -> bool:
+    """답이 없다 — 접속 단계 실패에 더해 읽기·쓰기 타임아웃, 읽다·쓰다 끊김, 응답 없이 끊김. `RemoteProtocolError`는 응답 없이 끊긴 것만이다 — 헤더가 깨진
+    응답 같은 것은 대상이 무언가 보낸 것이다. 프록시 오류·우리 쪽 연결 풀 시간 초과는 대상과 무관하다."""
+    import httpx
+
+    if isinstance(exc, httpx.RemoteProtocolError):
+        return "without sending a response" in str(exc)
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.WriteError))
+
+
 class RealRestProber(RestProberPort):
     def __init__(self, cfg: RestConfig, *, clock: Clock, site: str = "", fallback: bool = True, pinned: set | None = None):
         self._cfg = cfg
@@ -143,7 +156,7 @@ class RealRestProber(RestProberPort):
                     if spec.method == "GET":
                         return await client.get(f"{base}{spec.path}", params=params)
                     return await client.post(f"{base}{spec.path}", json=params)
-            response, proxy = await self._route.attempt(call, connect_failure=connect_failure)
+            response, proxy = await self._route.attempt(call, connect_failure=connect_failure, no_answer=no_answer)
             marked = source + self._route.mark(proxy)
             if response.status_code >= 400:
                 return ProbeResult.failed(
