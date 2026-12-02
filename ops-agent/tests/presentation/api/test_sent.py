@@ -81,12 +81,12 @@ async def test_resend는_그날_HTML을_원래_제목으로_보내고_끝나면_
     job = response.json()
     assert response.status_code == 200, job
     argv = json.loads(job["stdout"])["argv"]
-    assert argv == ["mail", "send", f"--file={path}", "--subject=일일 알람 리포트 2026-10-30(금)"]
+    assert argv == ["mail", "send", f"--file={path}", "--subject=일일 알람 리포트 2026-11-02(월)"]
     parsed = real_parse(argv)
-    assert (parsed.file, parsed.subject, parsed.dry_run) == (str(path), "일일 알람 리포트 2026-10-30(금)", False)
+    assert (parsed.file, parsed.subject, parsed.dry_run) == (str(path), "일일 알람 리포트 2026-11-02(월)", False)
     record, _ = ledger.read(cli_root / "output", "daily-alarm", FRI)
     assert (record.trigger, record.job_id, record.recipients) == ("manual", job["id"], 2)
-    assert record.subject == "[운영리포트] 일일 알람 리포트 2026-10-30(금)"
+    assert record.subject == "[운영리포트] 일일 알람 리포트 2026-11-02(월)"
 
 
 async def test_resend가_202로_돌아가도_끝난_뒤_장부를_쓴다(client, app, cli_root):

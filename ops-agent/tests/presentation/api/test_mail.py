@@ -64,7 +64,7 @@ async def test_그날_리포트가_있으면_그_파일을_그_한_사람에게�
     response = await client.post(f"{OPS}/mail/test", params={"to": "me@example.com", "date": "2026-10-29"})
     assert response.status_code == 200, response.text
     argv = printed(response)
-    assert argv == ["mail", "send", "--to=me@example.com", "--subject=[테스트] 일일 알람 리포트 2026-10-29(목)",
+    assert argv == ["mail", "send", "--to=me@example.com", "--subject=[테스트] 일일 알람 리포트 2026-10-30(금)",
                     f"--file={html.resolve()}"]
     parsed = real_parse(argv)
     assert (parsed.to, parsed.dry_run, parsed.file) == (["me@example.com"], False, str(html.resolve()))

@@ -13,7 +13,7 @@ import pytest
 from src.config.schema_report import SourceSpec, WindowSpec
 from src.report.window import (build_window, business_days_back, date_filter,
                                date_format_problem, format_boundary, parse_day,
-                               parse_moment, previous_business_day,
+                               next_business_day, parse_moment, previous_business_day,
                                same_weekday_previous_week)
 
 WEEKEND = frozenset({5, 6})
@@ -34,6 +34,22 @@ def source(**kw) -> SourceSpec:
 ])
 def test_직전_평일(today, expected):
     assert previous_business_day(today, excluded=WEEKEND) == expected
+
+
+@pytest.mark.parametrize("day, expected", [
+    (date(2026, 12, 1), date(2026, 12, 2)),    # 화 → 수
+    (date(2026, 12, 4), date(2026, 12, 7)),    # 금 → 월 (토·일을 건너뛴다)
+    (date(2026, 12, 5), date(2026, 12, 7)),    # 토 → 월
+    (date(2026, 12, 6), date(2026, 12, 7)),    # 일 → 월
+])
+def test_다음_평일(day, expected):
+    """메일 제목의 발송일(메일 ②) — 그 날 자신은 평일이어도 안 센다."""
+    assert next_business_day(day, excluded=WEEKEND) == expected
+
+
+def test_다음_평일은_빼는_요일을_따른다():
+    assert next_business_day(date(2026, 12, 4), excluded=frozenset({5, 6, 0})) == date(2026, 12, 8)   # 월요일도 빼면 금 → 화
+    assert next_business_day(date(2026, 12, 4), excluded=frozenset()) == date(2026, 12, 5)            # 빼는 요일이 없으면 다음 날
 
 
 def test_월요일에_돌면_어제는_금요일이다():

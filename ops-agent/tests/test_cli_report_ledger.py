@@ -104,7 +104,7 @@ def test_보내면_기준일_장부를_쓴다(config, monkeypatch):
     assert run(config) == exit_codes.OK
     record = read_ledger(config[2])
     assert (record.scenario, record.day.isoformat(), record.recipients) == ("daily-alarm", DAY, 2)
-    assert record.subject == mail.sent[0] == "[운영리포트] 일일 알람 리포트 2026-09-04(금)"
+    assert record.subject == mail.sent[0] == "[운영리포트] 일일 알람 리포트 2026-09-07(월)"
     assert (record.trigger, record.job_id) == ("manual", None)          # 사람이 CLI를 직접 쳤다
 
 

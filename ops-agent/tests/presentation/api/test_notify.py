@@ -63,7 +63,7 @@ async def test_실패하면_notify_to에게만_한_통(cli_root):
     assert is_report(report.argv) and report.status == "failed"
     # `--to`는 config 수신자를 **덮는다** — 실패 알림이 리포트 수신자 전원에게 가지 않는다.
     assert mail.argv[:4] == ["mail", "send", "--to=oncall@example.com", "--to=lead@example.com"]
-    assert mail.argv[4] == "--subject=[실패 알림] 일일 알람 리포트 2026-10-29(목) — 실패"
+    assert mail.argv[4] == "--subject=[실패 알림] 일일 알람 리포트 2026-10-30(금) — 실패"
     parsed = real_parse(mail.argv)
     assert parsed.to == NOTIFY and parsed.dry_run is False and parsed.file is None
     assert last["status"] == "failed"

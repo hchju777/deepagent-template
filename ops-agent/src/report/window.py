@@ -107,6 +107,16 @@ def previous_business_day(day: date, *, excluded: frozenset[int] | set[int]) -> 
     raise ValueError("모든 요일이 제외돼 있어 직전 평일이 존재하지 않는다")
 
 
+def next_business_day(day: date, *, excluded: frozenset[int] | set[int]) -> date:
+    """`day` **다음**의 평일 — 메일 제목의 발송일. `day` 자신은 평일이어도 포함하지 않는다."""
+    cursor = day + _DAY
+    for _ in range(7):
+        if cursor.weekday() not in excluded:
+            return cursor
+        cursor += _DAY
+    raise ValueError("모든 요일이 제외돼 있어 다음 평일이 존재하지 않는다")
+
+
 def business_days_back(anchor: date, count: int,
                        *, excluded: frozenset[int] | set[int]) -> tuple[date, ...]:
     """`anchor` 직전 평일부터 과거로 `count`개. **오름차순**으로 돌려준다.

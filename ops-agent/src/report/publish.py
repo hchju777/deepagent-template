@@ -25,10 +25,14 @@ dry-run·`--no-mail`도 파일은 쓴다(나갈 본문을 눈으로 보는 것�
 보낸다. 그래서 그때만 `<시나리오>-<기준일>.preview.html`로 쓴다. 보내는 실행(`--force`)은 원래 이름에 쓴다 — 새로
 보낸 것이 그날의 HTML이 된다(4단계 사내 검증의 보완 제안).
 
-## 제목에 기준일이 들어간다
+## 제목에 발송일이 들어간다
 
-매일 같은 제목이면 받는 쪽 메일함에서 어제 것과 구분이 안 되고, 검색도 안 된다.
-`[운영리포트] 일일 알람 리포트 2026-09-04(금)` 꼴로 나간다.
+매일 같은 제목이면 받는 쪽 메일함에서 어제 것과 구분이 안 되고, 검색도 안 된다. 받는 사람은 메일이 온 날로 찾으므로 제목 날짜는
+기준일(리포트가 다루는 날)이 아니라 **발송일**, 곧 기준일 다음 평일이다 — 기준일 12-01(화)이면 `[운영리포트] 일일 알람 리포트 2026-12-02(수)`,
+금요일 기준일이면 다음 월요일. 빼는 요일은 시나리오의 `window.exclude_weekdays`를 따른다.
+
+발송일은 시계(돌린 날)가 아니라 기준일에서 센다 — 재발송·지연 실행·실패 알림·테스트 메일이 같은 기준일에 같은 제목을 붙여야 한다. 파일 이름과 발송
+장부의 키는 기준일 그대로다(그날 파일을 찾는 열쇠다).
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +41,7 @@ from src.config.schema_report import ReportScenario
 from src.domain.base import Clock
 from src.domain.mail import MailPort, MailResult
 from src.report import ledger
-from src.report.window import WEEKDAY_LABEL, ReportWindow
+from src.report.window import WEEKDAY_LABEL, ReportWindow, next_business_day
 
 
 @dataclass(frozen=True)
@@ -79,16 +83,15 @@ class Published:
 
 
 def subject_for(scenario: ReportScenario, window: ReportWindow) -> str:
-    """제목의 **기준일은 어제**다(리포트가 다루는 날). 돌린 날이 아니다.
-
-    돌린 날을 쓰면 재실행·지연 실행에서 같은 데이터가 다른 제목으로 두 번 간다.
-    """
+    """제목은 **기준일(어제)**에서 센다 — 돌린 날이 아니다. 돌린 날로 세면 재실행·지연 실행에서 같은 데이터가 다른 제목으로 두 번 간다."""
     return subject_for_day(scenario, window.yesterday)
 
 
 def subject_for_day(scenario: ReportScenario, day) -> str:
-    """기준일 하나로 — 재발송(`report/resend`)이 그날 파일에 원래와 **같은 제목**을 붙인다."""
-    return f"{scenario.title} {day.isoformat()}({WEEKDAY_LABEL[day.weekday()]})"
+    """기준일 하나로 — 제목 날짜는 그 다음 평일인 발송일이다. 재발송(`report/resend`)·실패 알림·테스트 메일이 이것만 불러 그날 파일에 원래와 **같은 제목**을
+    붙인다."""
+    sent = next_business_day(day, excluded=scenario.window.excluded())
+    return f"{scenario.title} {sent.isoformat()}({WEEKDAY_LABEL[sent.weekday()]})"
 
 
 def output_path(directory: Path, scenario_name: str, window: ReportWindow) -> Path:

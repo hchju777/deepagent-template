@@ -4,7 +4,7 @@
 모르는 것.** 메일 게이트웨이가 죽었을 때 파일이라도 남는가, 실패가 종료 코드로
 드러나는가, dry-run이 정말 안 보내는가.
 """
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -12,7 +12,8 @@ from src.config.schema_mail import MailConfig
 from src.domain.mail import MailPort, MailResult
 from src.infrastructure.mail_fakes import RecordingMailSender
 from src.report import ledger
-from src.report.publish import output_path, preview_path, publish, subject_for
+from src.config.schema_report import WindowSpec
+from src.report.publish import output_path, preview_path, publish, subject_for, subject_for_day
 
 from tests.support import YESTERDAY, scenario
 
@@ -214,13 +215,35 @@ async def test_파일을_못_쓰면_값으로_돌아오고_메일은_그래도_�
 
 # ── 제목과 파일 이름의 기준일 ─────────────────────────────────────────
 
-def test_제목의_기준일은_어제다(window):
-    """돌린 날을 쓰면 재실행·지연 실행에서 같은 데이터가 다른 제목으로 두 번 간다."""
+def test_제목의_날짜는_기준일이_아니라_그_다음_평일인_발송일이다(window):
+    """받는 사람은 메일이 온 날로 찾는다(메일 ②) — 기준일 09-04(금)의 리포트는 09-07(월) 제목으로 간다."""
     subject = subject_for(scenario(), window)
 
-    assert YESTERDAY.isoformat() in subject
-    assert "(금)" in subject, subject
-    assert "2026-09-07" not in subject, "돌린 날이 제목에 들어갔다"
+    assert subject == "일일 알람 리포트 2026-09-07(월)", subject
+    assert YESTERDAY.isoformat() not in subject, "기준일이 제목에 들어갔다"
+
+
+@pytest.mark.parametrize("base, sent", [(date(2026, 12, 1), "2026-12-02(수)"), (date(2026, 12, 4), "2026-12-07(월)")])
+def test_발송일은_기준일_다음_평일이다_화는_수_금은_월(base, sent):
+    assert subject_for_day(scenario(), base) == f"일일 알람 리포트 {sent}"
+
+
+def test_발송일은_시나리오가_빼는_요일을_건너뛰고_돌린_날로_세지_않는다():
+    from src.report.window import build_window
+
+    mondays_off = scenario().model_copy(update={"window": WindowSpec(exclude_weekdays=["sat", "sun", "mon"])})
+    assert subject_for_day(mondays_off, date(2026, 12, 4)) == "일일 알람 리포트 2026-12-08(화)"
+    # 토요일에 늦게 돌아도, 월요일에 돌아도 기준일이 같으면 제목이 같다 — 재발송·지연 실행이 같은 제목을 붙인다
+    late, monday = (build_window(scenario().window, today=day) for day in (date(2026, 12, 5), date(2026, 12, 7)))
+    assert late.yesterday == monday.yesterday == date(2026, 12, 4)
+    assert subject_for(scenario(), late) == subject_for(scenario(), monday) == "일일 알람 리포트 2026-12-07(월)"
+
+
+async def test_발행은_제목에_발송일_파일_이름에_기준일(tmp_path, window):
+    mail = RecordingMailSender(ENABLED, clock=FIXED)
+    published = await _publish(tmp_path, window, mail=mail)
+    assert published.path.name == f"daily-alarm-{YESTERDAY.isoformat()}.html"
+    assert mail.sent[0]["subject"] == published.subject == "[운영리포트] 일일 알람 리포트 2026-09-07(월)"
 
 
 def test_제목에_시나리오_제목이_들어간다(window):

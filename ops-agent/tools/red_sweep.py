@@ -4407,7 +4407,17 @@ CASES += [
  ('kafka 메타데이터 시험의 요청 타임아웃을 기본값으로 둔다', KI, '    client = AIOKafkaClient(bootstrap_servers=[f"{host}:{port}"], request_timeout_ms=int(ORIGIN_CONNECT_S * 1000))\n', '    client = AIOKafkaClient(bootstrap_servers=[f"{host}:{port}"])\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_메타데이터_시험은_그_주소_하나로_짧은_요청_타임아웃이고_실패해도_닫는다']),
  ('kafka 메타데이터 시험이 실패하면 클라이언트를 안 닫는다', KI, '    try:\n        await client.bootstrap()\n    finally:\n        await client.close()\n', '    await client.bootstrap()\n    await client.close()\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_메타데이터_시험은_그_주소_하나로_짧은_요청_타임아웃이고_실패해도_닫는다']),
 ]
-assert len(CASES) >= 1766, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 메일 ② — 제목 날짜는 기준일 다음 평일인 발송일(시나리오 exclude_weekdays, 시계 아님); 파일 이름·장부 키는 기준일 그대로 ──
+RWIN = ROOT / "src/report/window.py"
+RPUB = ROOT / "src/report/publish.py"
+CASES += [
+ ('제목에 기준일을 넣는다', RPUB, '    sent = next_business_day(day, excluded=scenario.window.excluded())\n', '    sent = day\n', ['tests/report/test_publish.py::test_제목의_날짜는_기준일이_아니라_그_다음_평일인_발송일이다', 'tests/report/test_publish.py::test_발송일은_기준일_다음_평일이다_화는_수_금은_월', 'tests/test_cli.py::test_report_run의_제목에_발송일이_들어가고_파일_이름은_기준일이다', 'tests/presentation/api/test_notify.py::test_실패하면_notify_to에게만_한_통']),
+ ('발송일이 시나리오가 빼는 요일을 안 본다', RPUB, 'excluded=scenario.window.excluded())', 'excluded=frozenset({5, 6}))', ['tests/report/test_publish.py::test_발송일은_시나리오가_빼는_요일을_건너뛰고_돌린_날로_세지_않는다']),
+ ('발송일을 하루 뒤로만 센다', RWIN, '            return cursor\n        cursor += _DAY\n', '            return day + _DAY\n        cursor += _DAY\n', ['tests/report/test_window.py::test_다음_평일', 'tests/report/test_publish.py::test_발송일은_기준일_다음_평일이다_화는_수_금은_월']),
+ ('다음 평일이 그 날 자신을 센다', RWIN, '    cursor = day + _DAY\n    for _ in range(7):', '    cursor = day\n    for _ in range(7):', ['tests/report/test_window.py::test_다음_평일', 'tests/report/test_window.py::test_다음_평일은_빼는_요일을_따른다']),
+ ('파일 이름에 발송일을 넣는다', RPUB, '    return report_path(directory, scenario_name, window.yesterday)\n', '    return report_path(directory, scenario_name, next_business_day(window.yesterday, excluded={5, 6}))\n', ['tests/report/test_publish.py::test_발행은_제목에_발송일_파일_이름에_기준일', 'tests/test_cli.py::test_report_run의_제목에_발송일이_들어가고_파일_이름은_기준일이다']),
+]
+assert len(CASES) >= 1771, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

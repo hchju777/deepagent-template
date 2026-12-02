@@ -288,8 +288,9 @@ def test_report_run이_파일을_쓰고_메일은_꺼져_있어서_건너뛴다(
     assert "건너뜀" in captured.out, captured.out
 
 
-def test_report_run의_제목에_기준일이_들어간다(echo_config, tmp_path, capsys):
-    """받는 쪽 메일함에서 어제 것과 구분돼야 하고, 날짜로 검색이 돼야 한다."""
+def test_report_run의_제목에_발송일이_들어가고_파일_이름은_기준일이다(echo_config, tmp_path, capsys):
+    """받는 쪽 메일함에서 어제 것과 구분돼야 하고, 날짜로 검색이 돼야 한다 — 받는 사람은 메일이 온 날로 찾으므로 제목은 기준일(09-04 금) 다음 평일인
+    발송일(09-07 월)이다(메일 ②). 파일 이름은 기준일 그대로다."""
     from src.__main__ import main
 
     main(["--config-root", str(echo_config), "--env-file", "/dev/null",
@@ -297,9 +298,10 @@ def test_report_run의_제목에_기준일이_들어간다(echo_config, tmp_path
           "--out-dir", str(tmp_path / "out")])
     out = capsys.readouterr().out
 
-    assert "2026-09-04(금)" in out, out
-    assert "2026-09-07" not in out.split("제목:")[1].splitlines()[0], \
-        "돌린 날이 제목에 들어갔다"
+    title = out.split("제목:")[1].splitlines()[0]
+    assert "2026-09-07(월)" in title, out
+    assert "2026-09-04" not in title, "기준일이 제목에 들어갔다"
+    assert "daily-alarm-2026-09-04.html" in out, out
 
 
 def test_report_run_dry_run은_나갈_요청을_보여준다(seeded_config, tmp_path, capsys):
