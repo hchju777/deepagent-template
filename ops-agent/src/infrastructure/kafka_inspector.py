@@ -28,9 +28,14 @@ cluster 객체를 만들어 돌려줄 뿐 컨슈머 내부 캐시를 갱신하�
 
 ## 프록시 예비 주소(R3-5z ㉗)
 
-`proxy_bootstrap_server`가 있고 스위치가 켜졌으면, 읽기 전에 원 부트스트랩 주소에 짧은 TCP 접속을 해 본다(3초, 주소들 동시에). 하나라도 열리면 원(이 어댑터
-동안 기억), 하나도 안 열리면 접속 단계 실패라 (사이트, 자원)을 고정하고 프록시 부트스트랩으로 읽는다(`infrastructure/fallback.py`). aiokafka는 접속
-타임아웃이 요청 타임아웃(기본 40초) 하나뿐이고 주소를 차례로 그만큼씩 기다린다 — 요청 타임아웃을 줄이지 않고 접속 단계만 따로 잰다.
+`proxy_bootstrap_server`가 있고 스위치가 켜졌으면, 읽기 전에 원 부트스트랩 주소에 짧은 TCP 접속을 해 본다(3초, 주소들 동시에). TCP가 열린 주소에는 그 주소
+하나로 메타데이터를 묻는다(요청 타임아웃과 바깥 상한 모두 3초, R3-5z ㉛). 하나라도 답하면 원(이 어댑터 동안 기억), 하나도 못 답하면 원이 닿지 않은 것이라
+(사이트, 자원)을 고정하고 프록시 부트스트랩으로 읽는다(`infrastructure/fallback.py`). aiokafka는 접속 타임아웃이 요청 타임아웃(기본 40초) 하나뿐이고 주소를
+차례로 그만큼씩 기다린다 — 읽기의 요청 타임아웃은 줄이지 않고 원 판정만 따로 짧게 잰다.
+
+메타데이터까지 묻는 이유: 사내 두 사이트의 원 부트스트랩이 TCP는 받고 부트스트랩에서 연결을 닫았다. TCP만 보면 원 정상으로 판정되고, 읽기가 40초 요청
+타임아웃과 재시도를 다 쓴 58~100초 뒤에야 실패했다 — 케이스 프로세스마다 원 판정을 처음부터 다시 하니 걷기 30초 상한 안에 원 → 프록시가 끝나야 한다.
+원 판정의 최악은 TCP 3초 + 메타데이터 3초다.
 
 프록시로 붙은 뒤 브로커가 메타데이터로 알려 주는 주소(advertised)로 다시 붙는다. 그 주소가 프록시가 아니고 거기서 실패하면 실패로 남기고 그 주소를 오류에 적는다 —
 인프라(리스너 설정) 확인 대상이다.
@@ -152,7 +157,7 @@ _STARTED: ContextVar[list | None] = ContextVar("kafka_started", default=None)
 
 
 class OriginUnreachable(Exception):
-    """원 부트스트랩 주소 어느 것에도 TCP로 못 붙었다 — 접속 단계 실패."""
+    """원 부트스트랩 주소 어느 것도 답하지 않았다(TCP로 못 붙었거나, 붙었는데 메타데이터 요청에 답이 없다) — 원 실패."""
 
 
 async def _open_tcp(host: str, port: int) -> None:
@@ -162,6 +167,18 @@ async def _open_tcp(host: str, port: int) -> None:
         await writer.wait_closed()
     except Exception:                                              # noqa: BLE001
         pass
+
+
+async def _ask_metadata(host: str, port: int) -> None:
+    """원 부트스트랩 주소 하나에 메타데이터를 묻는다 — 답이 오면 끝이고 받은 브로커 목록은 쓰지 않는다. 바깥 상한은 부르는 쪽이 걸고, 요청 타임아웃도 같은 값이라
+    상한 안에서 aiokafka가 스스로 끝낸다."""
+    from aiokafka.client import AIOKafkaClient
+
+    client = AIOKafkaClient(bootstrap_servers=[f"{host}:{port}"], request_timeout_ms=int(ORIGIN_CONNECT_S * 1000))
+    try:
+        await client.bootstrap()
+    finally:
+        await client.close()
 
 
 def _advertised(clients) -> list[str]:
@@ -177,12 +194,14 @@ def _advertised(clients) -> list[str]:
 
 class RealKafkaInspector(KafkaInspectorPort):
     def __init__(self, cfg: KafkaConsumerConfig, *, clock: Clock, site: str = "", fallback: bool = True, pinned: set | None = None,
-                 opener=None):
-        """`opener(host, port)`은 원 부트스트랩 TCP 시험의 이음매다 — 프로덕션에서는 None이고 `asyncio.open_connection`을 쓴다."""
+                 opener=None, asker=None):
+        """`opener(host, port)`·`asker(host, port)`는 원 부트스트랩 TCP 시험·메타데이터 시험의 이음매다 — 프로덕션에서는 None이고 `asyncio.open_connection`·
+        `_ask_metadata`를 쓴다."""
         self._cfg = cfg
         self._clock = clock
         self._route = Route(site, "kafka", cfg.proxy_bootstrap_server, enabled=fallback, pinned=pinned)
         self._opener = opener or _open_tcp
+        self._asker = asker or _ask_metadata
         self._origin_ok = False
         self._origin_error = ""
 
@@ -200,18 +219,25 @@ class RealKafkaInspector(KafkaInspectorPort):
         if self._origin_ok:
             return
 
-        async def one(entry: str) -> str:
+        async def one(entry: str) -> tuple[str, str]:
+            """(멈춘 단계, 글) — 단계는 "tcp"·"meta", 답했으면 빈 문자열."""
             host, _, port = entry.rpartition(":")
             try:
                 await asyncio.wait_for(self._opener(host, int(port)), ORIGIN_CONNECT_S)
-                return ""
             except (OSError, asyncio.TimeoutError, ValueError) as exc:
-                return f"{entry} {type(exc).__name__}" + (f": {exc}" if str(exc) else "")
-        errors = await asyncio.gather(*(one(entry) for entry in self._cfg.bootstrap_server))
-        if "" in errors:
+                return "tcp", f"{entry} {type(exc).__name__}" + (f": {exc}" if str(exc) else "")
+            try:
+                await asyncio.wait_for(self._asker(host, int(port)), ORIGIN_CONNECT_S)
+                return "", ""
+            except Exception as exc:                               # noqa: BLE001 — 끊김·시간 초과·부트스트랩 실패 무엇이든 "답이 없다"
+                said = f": {exc}" if str(exc) else f"({ORIGIN_CONNECT_S:g}초)"
+                return "meta", f"{entry} TCP는 붙었는데 메타데이터 요청에 답이 없다 — {type(exc).__name__}{said}"
+        checked = await asyncio.gather(*(one(entry) for entry in self._cfg.bootstrap_server))
+        if any(stage == "" for stage, _ in checked):
             self._origin_ok = True
             return
-        self._origin_error = "부트스트랩 주소에 TCP로 못 붙는다 — " + "; ".join(errors)
+        head = "부트스트랩 주소에 TCP로 못 붙는다" if all(stage == "tcp" for stage, _ in checked) else "부트스트랩 주소가 답하지 않는다"
+        self._origin_error = f"{head} — " + "; ".join(text for _, text in checked)
         raise OriginUnreachable(self._origin_error)
 
     async def _go(self, read) -> ProbeResult:

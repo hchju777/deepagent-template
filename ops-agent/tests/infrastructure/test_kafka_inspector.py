@@ -1,11 +1,14 @@
 """Kafka 리더 — 소켓 없이 가짜 `aiokafka`로 **tail의 모으는 규칙**만 본다. 실물 접속은 `tests/live`."""
+import asyncio
 import sys
+import time
 import types
 from datetime import datetime, timezone
 
 import pytest
 
 from src.config.schema_site import KafkaConsumerConfig
+from src.infrastructure import kafka_inspector as ki
 from src.infrastructure.kafka_inspector import RealKafkaInspector
 
 T0 = datetime(2026, 3, 1, 9, 0, tzinfo=timezone.utc)
@@ -386,11 +389,15 @@ class _Rerouted:
         raise ConnectionError("Unable to connect to node 1")
 
 
-def _proxied(monkeypatch, *, reachable=(), proxy=("p:19092",), fallback=True, pins=None, broken=""):
-    """`broken`: 그 쪽("origin"·"proxy") 컨슈머가 붙은 뒤 실패한다."""
+_ASKED: list = []
+
+
+def _proxied(monkeypatch, *, reachable=(), proxy=("p:19092",), fallback=True, pins=None, broken="", origin=("broker.example:9092",), silent=None):
+    """`broken`: 그 쪽("origin"·"proxy") 컨슈머가 붙은 뒤 실패한다. `silent`: {원 주소: 예외 또는 "hang"} — TCP는 받는데 메타데이터 요청에 답이 없다(R3-5z ㉛).
+    메타데이터를 물은 주소는 `_ASKED`에 남는다."""
     fake, admin = types.ModuleType("aiokafka"), types.ModuleType("aiokafka.admin")
     fake.TopicPartition = _TP
-    bad = {"origin": ["broker.example:9092"], "proxy": list(proxy)}.get(broken)
+    bad = {"origin": list(origin), "proxy": list(proxy)}.get(broken)
     fake.AIOKafkaConsumer = lambda **kw: _Rerouted(**kw) if kw["bootstrap_servers"] == bad else _Consumer({0: 4}, **kw)
     admin.AIOKafkaAdminClient = _Admin
     monkeypatch.setitem(sys.modules, "aiokafka", fake)
@@ -399,13 +406,23 @@ def _proxied(monkeypatch, *, reachable=(), proxy=("p:19092",), fallback=True, pi
     _Consumer.begin, _Consumer.holes, _Consumer.value_of, _Consumer.made, _Consumer.paused = 0, set(), None, [], set()
     _Consumer.stamp, _Consumer.asked_at, _Admin.made = None, [], []
     tried = []
+    _ASKED.clear()
 
     async def opener(host, port):
         tried.append(f"{host}:{port}")
         if f"{host}:{port}" not in reachable:
             raise ConnectionRefusedError(111, "Connection refused")
-    cfg = KafkaConsumerConfig(bootstrap_server=["broker.example:9092"], topic={"t": "t"}, proxy_bootstrap_server=list(proxy))
-    inspector = RealKafkaInspector(cfg, clock=lambda: T0, site="mx/gumi", fallback=fallback, pinned=set() if pins is None else pins, opener=opener)
+
+    async def asker(host, port):
+        _ASKED.append(f"{host}:{port}")
+        out = (silent or {}).get(f"{host}:{port}")
+        if out == "hang":
+            await asyncio.sleep(5)                                               # 상한이 끊는다 — 상한이 없으면 늦게 답한다
+        if isinstance(out, BaseException):
+            raise out
+    cfg = KafkaConsumerConfig(bootstrap_server=list(origin), topic={"t": "t"}, proxy_bootstrap_server=list(proxy))
+    inspector = RealKafkaInspector(cfg, clock=lambda: T0, site="mx/gumi", fallback=fallback, pinned=set() if pins is None else pins, opener=opener,
+                                   asker=asker)
     return inspector, tried
 
 
@@ -465,3 +482,61 @@ async def test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_�
                await inspector.count_type("t", field="kind", values=["A"], max_messages=2, max_seconds=5.0)]
     assert [r.source.endswith(" · 경로=프록시") for r in results] == [True] * 6, [r.source for r in results]
     assert tried == [] and _bootstraps() and all(b == ["p:19092"] for b in _bootstraps())
+
+
+# ── 원 메타데이터 시험(R3-5z ㉛) — TCP는 받는데 부트스트랩 메타데이터에 답이 없는 원 ──
+
+async def test_kafka_원이_TCP는_받는데_메타데이터에_답하지_않으면_짧게_재고_프록시로_읽고_고정한다(monkeypatch):
+    monkeypatch.setattr(ki, "ORIGIN_CONNECT_S", 0.05)
+    for silent in (ConnectionError("Unable to bootstrap from [('broker.example', 9092)]"), "hang"):
+        pins = set()
+        inspector, tried = _proxied(monkeypatch, reachable={"broker.example:9092"}, pins=pins, silent={"broker.example:9092": silent})
+        started = time.monotonic()
+        got = await inspector.offsets("t")
+        assert got.status == "ok" and got.source == "kafka:offsets t · 경로=프록시" and pins == {("mx/gumi", "kafka")}, silent
+        assert time.monotonic() - started < 2 and tried == ["broker.example:9092"] and _ASKED == ["broker.example:9092"]
+        assert _bootstraps() == [["p:19092"]] * 2
+        assert (await inspector.list_topics()).source.endswith(" · 경로=프록시") and _ASKED == ["broker.example:9092"]   # 고정 — 시험도 다시 안 한다
+
+
+async def test_kafka_원_메타데이터_시험은_TCP가_열린_주소마다_동시에이고_하나라도_답하면_원이며_어댑터마다_한_번이다(monkeypatch):
+    monkeypatch.setattr(ki, "ORIGIN_CONNECT_S", 0.05)
+    two = ("a.example:9092", "b.example:9092")
+    inspector, tried = _proxied(monkeypatch, origin=two, reachable=set(two), silent={"a.example:9092": "hang"})
+    got = await inspector.offsets("t")
+    assert got.status == "ok" and got.source == "kafka:offsets t · 경로=원" and sorted(_ASKED) == list(two)
+    assert (await inspector.list_topics()).source == "kafka:topics · 경로=원" and len(_ASKED) == 2
+    inspector, tried = _proxied(monkeypatch, origin=two, reachable={"b.example:9092"})                         # TCP로 못 붙는 주소는 묻지 않는다
+    assert (await inspector.offsets("t")).source.endswith(" · 경로=원") and _ASKED == ["b.example:9092"]
+
+
+async def test_kafka_원이_답하지_않고_프록시도_실패하면_주소마다_멈춘_단계를_적는다(monkeypatch):
+    monkeypatch.setattr(ki, "ORIGIN_CONNECT_S", 0.05)
+    two = ("a.example:9092", "b.example:9092")
+    inspector, _ = _proxied(monkeypatch, origin=two, reachable={"b.example:9092"}, silent={"b.example:9092": "hang"}, broken="proxy")
+    got = await inspector.offsets("t")
+    assert got.status == "error" and got.source == "kafka:offsets t · 경로=프록시"
+    assert got.error.startswith("원 부트스트랩 주소가 답하지 않는다 — a.example:9092 ConnectionRefusedError: [Errno 111] Connection refused; "
+                                "b.example:9092 TCP는 붙었는데 메타데이터 요청에 답이 없다 — TimeoutError(0.05초) → "
+                                "프록시 ConnectionError: Unable to connect to node 1"), got.error
+
+
+async def test_kafka_원_메타데이터_시험은_그_주소_하나로_짧은_요청_타임아웃이고_실패해도_닫는다(monkeypatch):
+    made = []
+
+    class _Client:
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+
+        async def bootstrap(self):
+            raise ConnectionError("Unable to bootstrap")
+
+        async def close(self):
+            made.append("닫음")
+    fake = types.ModuleType("aiokafka.client")
+    fake.AIOKafkaClient = _Client
+    monkeypatch.setitem(sys.modules, "aiokafka.client", fake)
+    with pytest.raises(ConnectionError):
+        await ki._ask_metadata("broker.example", 9092)
+    assert made == [{"bootstrap_servers": ["broker.example:9092"], "request_timeout_ms": 3000}, "닫음"]
+

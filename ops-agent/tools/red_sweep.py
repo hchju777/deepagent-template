@@ -4396,7 +4396,18 @@ CASES += [
  ('rest 읽기 타임아웃을 무응답으로 안 본다', RPB, 'httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout,', 'httpx.ConnectTimeout, httpx.WriteTimeout,', ['tests/infrastructure/test_rest_prober.py::test_rest_무응답_판정은_답이_없는_것까지이고_대상이_무언가_보낸_것은_아니다', 'tests/infrastructure/test_rest_prober.py::test_rest_원이_첫_요청에_답이_없으면_프록시_접두어로_부르고_고정한다']),
  ('rest 프록시 오류도 무응답으로 본다', RPB, '    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.WriteError))\n', '    return isinstance(exc, httpx.TransportError)\n', ['tests/infrastructure/test_rest_prober.py::test_rest_무응답_판정은_답이_없는_것까지이고_대상이_무언가_보낸_것은_아니다']),
 ]
-assert len(CASES) >= 1758, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 12a-R3-5z ㉛ — 프록시 예비 접속 6: Kafka 원 부트스트랩이 TCP는 받는데 메타데이터에 답이 없으면(3초 상한, 주소마다 동시에) 원 실패, 주소마다 멈춘 단계 ──
+CASES += [
+ ('kafka TCP가 열린 원 주소에 메타데이터를 안 묻는다', KI, '                await asyncio.wait_for(self._asker(host, int(port)), ORIGIN_CONNECT_S)\n', '                pass\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원이_TCP는_받는데_메타데이터에_답하지_않으면_짧게_재고_프록시로_읽고_고정한다', 'tests/infrastructure/test_kafka_inspector.py::test_kafka_원이_답하지_않고_프록시도_실패하면_주소마다_멈춘_단계를_적는다']),
+ ('kafka 원 메타데이터 시험에 상한을 안 건다', KI, 'await asyncio.wait_for(self._asker(host, int(port)), ORIGIN_CONNECT_S)', 'await self._asker(host, int(port))', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원이_TCP는_받는데_메타데이터에_답하지_않으면_짧게_재고_프록시로_읽고_고정한다']),
+ ('kafka 메타데이터에 답이 없어도 원으로 본다', KI, '                return "meta", f"{entry} TCP는', '                return "", f"{entry} TCP는', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원이_TCP는_받는데_메타데이터에_답하지_않으면_짧게_재고_프록시로_읽고_고정한다', 'tests/infrastructure/test_kafka_inspector.py::test_kafka_원이_답하지_않고_프록시도_실패하면_주소마다_멈춘_단계를_적는다']),
+ ('kafka 원 실패 글에 멈춘 단계를 안 가른다', KI, '"부트스트랩 주소에 TCP로 못 붙는다" if all(stage == "tcp" for stage, _ in checked) else "부트스트랩 주소가 답하지 않는다"', '"부트스트랩 주소에 TCP로 못 붙는다"', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원이_답하지_않고_프록시도_실패하면_주소마다_멈춘_단계를_적는다']),
+ ('kafka TCP가 막힌 원 주소에도 메타데이터를 묻는다', KI, '                return "tcp", f"{entry} {type(exc).__name__}" + (f": {exc}" if str(exc) else "")\n', '                pass\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_메타데이터_시험은_TCP가_열린_주소마다_동시에이고_하나라도_답하면_원이며_어댑터마다_한_번이다']),
+ ('kafka 원 주소 전부가 답해야 원으로 본다', KI, '        if any(stage == "" for stage, _ in checked):\n', '        if all(stage == "" for stage, _ in checked):\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_메타데이터_시험은_TCP가_열린_주소마다_동시에이고_하나라도_답하면_원이며_어댑터마다_한_번이다']),
+ ('kafka 메타데이터 시험의 요청 타임아웃을 기본값으로 둔다', KI, '    client = AIOKafkaClient(bootstrap_servers=[f"{host}:{port}"], request_timeout_ms=int(ORIGIN_CONNECT_S * 1000))\n', '    client = AIOKafkaClient(bootstrap_servers=[f"{host}:{port}"])\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_메타데이터_시험은_그_주소_하나로_짧은_요청_타임아웃이고_실패해도_닫는다']),
+ ('kafka 메타데이터 시험이 실패하면 클라이언트를 안 닫는다', KI, '    try:\n        await client.bootstrap()\n    finally:\n        await client.close()\n', '    await client.bootstrap()\n    await client.close()\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_메타데이터_시험은_그_주소_하나로_짧은_요청_타임아웃이고_실패해도_닫는다']),
+]
+assert len(CASES) >= 1766, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:
