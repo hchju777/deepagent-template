@@ -1561,3 +1561,50 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   바깥 표 한 곳이면 안쪽 칸에 다 미친다.
 - 방향: **메일 ①**(측정 단계와 성질이 달라 R3-5z 번호를 안 쓴다). 답은 [reply.md](reply.md)의 메일 본문 잘림.
 
+## 실접속 판 막힘 — 원 주소가 접속은 받고 답하지 않으면 프록시로 안 간다 (12-02, 사람) → R3-5z ㉚·㉛
+
+- 관측: 세 사이트의 Redis, 두 사이트의 Kafka가 이 상태이고 프록시는 모두 정상이다.
+  - Redis: 접속 뒤 읽기 시간 초과 → 원 실패로 안 본다(`connect_failure`가 접속 단계만 본다).
+  - Kafka: TCP 시험 접속은 통과, 부트스트랩에서 연결이 닫힘 → 원 정상으로 판정 → 58~100초 뒤 실패.
+- 요청:
+  1. 프록시가 설정된 접속에서는 "원 주소가 첫 요청에 답하지 못함"(읽기 시간 초과, 연결 닫힘)도 원 실패로 보고 프록시로 한 번 더. 대상이 답한 것(키 없음, 인증, 4xx)은 그대로.
+  2. 원 판정은 짧게 — Kafka 원 쪽 메타데이터 요청에 짧은 상한(접속 상한과 같은 수준). 케이스 프로세스마다 처음부터 다시 재므로 걷기 30초 상한 안에서 원 → 프록시가 끝나야 한다.
+  3. 고정과 경로 표시(`경로=프록시`)는 지금 규칙 그대로.
+  - 걷기·조사 코드는 건드리지 않는다 — 같은 측정 대상으로 실접속 1판만 다시 돈다.
+- **코드 확인**(12-02):
+  - `Route.attempt`는 `connect_failure`가 참일 때만 대체한다. redis의 판정은 `"connecting to"`가 든 오류만 본다. 붙은 뒤 첫 명령(접속 직후의 인증·선택·`CLIENT SETINFO`
+    포함)에서 답이 없으면 redis-py는 `TimeoutError("Timeout reading from <host>:<port>")`, 서버가 끊으면 `ConnectionError("Connection closed by server.")`를 낸다 — 둘 다
+    대체 밖이다. 대상이 답한 것인데 `ConnectionError` 하위인 것이 넷 있다: `AuthenticationError`·`AuthorizationError`·`BusyLoadingError`(LOADING)와 서버 글
+    `max number of clients reached`.
+  - kafka의 `_check_origin`은 TCP만 연다 — 받아 주기만 하면 `_origin_ok`. 그 뒤 aiokafka가 요청 타임아웃(40초)으로 주소를 차례로 부트스트랩하고 다시 시도해 수십 초 뒤
+    실패한다. 그 실패는 `ProbeResult`로 돌아오므로 대체 판정에 닿지도 않는다. `AIOKafkaClient.bootstrap()`은 주소마다 연결 → 메타데이터 요청을 하고 다 실패하면
+    `KafkaConnectionError("Unable to bootstrap from …")`를 낸다.
+  - 요청 1은 접속 넷 전부에 걸린다. rest: 읽기 타임아웃(`ReadTimeout`, 기본 10초)·`RemoteProtocolError("Server disconnected without sending a response.")`·`ReadError`가
+    대체 밖이다(4xx·5xx는 응답). mongo: 받아 주기만 하는 주소는 모니터의 hello가 실패해 서버 선택 타임아웃(대체 안)이 되지만, 서버를 고른 뒤 첫 질의의
+    `AutoReconnect`·`NetworkTimeout`은 대체 밖이다(`NotPrimaryError`·`OperationFailure`는 대상의 답).
+- 방향:
+  - **㉚** `Route`가 어댑터 동안 "원이 한 번이라도 답했나"를 기억한다(원 경로의 읽기 하나가 끝나면 참). 그전에는 어댑터가 대는 `no_answer`(읽기 시간 초과·연결 닫힘·끊김 —
+    붙었지만 답이 없다)도 원 실패로 보고 고정 → 프록시 한 번. 원이 한 번 답한 뒤의 읽기 시간 초과는 대상이 느린 것이라 지금처럼 그대로 실패(같은 문을 다른 길로 두드리지
+    않는다). 대상이 답한 것(키 없음은 오류도 아니다·인증·권한·LOADING·연결 수 초과·4xx·5xx·`NotPrimaryError`·`OperationFailure`)은 그대로. 고정·경로 표시·스위치 그대로.
+    redis·mongo·rest가 판정 함수를 댄다.
+  - **㉛** kafka: TCP 시험을 통과한 주소마다 그 주소 하나로 메타데이터를 묻는다(`AIOKafkaClient.bootstrap`, 요청 타임아웃과 바깥 상한 모두 접속 상한 3초, 주소들 동시에).
+    하나라도 답하면 원, 하나도 못 답하면 접속 단계 실패와 같이 고정 → 프록시. 원 판정의 최악은 TCP 3초 + 메타데이터 3초다. 오류 글에 주소마다 어느 단계(TCP·메타데이터)에서
+    멈췄는지를 적는다.
+- 답은 [reply.md](reply.md)의 프록시 첫 요청.
+
+## 메일 리포트 제목 날짜 — 기준일 → 발송일 (12-02, 사람) → 메일 ②
+
+- 지금: 제목 날짜 = 기준일(직전 평일). 예) 기준일 12-01(화) → `… 2026-12-01(화)`.
+- 바꿀 것: 제목 날짜 = 발송일 = 기준일 다음 평일 → `[운영리포트] 일일 알람 리포트 2026-12-02(수)`.
+  - 금요일 기준일은 다음 월요일(+1일이면 토요일). 빼는 요일은 시나리오 `window.exclude_weekdays` 그대로.
+  - 시계(돌린 날)로 세지 않는다 — 재발송·지연 실행이 같은 기준일에 같은 제목을 붙여야 한다.
+  - 제목 만드는 한 곳(`subject_for_day`)만 바꾸면 재발송·실패 알림·테스트 메일 제목이 같이 따라온다.
+  - 파일 이름(`<시나리오>-<기준일>.html`)과 발송 장부 키는 기준일 그대로.
+  - 모듈 머리 설명("제목에 기준일이 들어간다")도 고친다.
+  - 테스트: 제목 문자열을 박은 테스트 갱신 + 화 → 수, 금 → 월을 새로.
+- **코드 확인**(12-02): `subject_for_day(scenario, day)`가 `title + day(요일)`을 만들고 `subject_for`(발행)·`presentation/api/notify.py`(실패 알림)·`routes_ops.py`(재발송·
+  테스트 메일)가 이것만 부른다. 파일 이름(`report_path`·`preview_path`)과 장부(`ledger`)는 기준일을 따로 받는다. `report/window.py`에 `previous_business_day`는 있고
+  다음 평일 함수는 없다.
+- 방향: **메일 ②** `window.py`에 `next_business_day(day, excluded)`(`previous_business_day`의 거울 — 그 날 자신은 안 센다), `subject_for_day`가 시나리오의
+  `window.excluded()`로 발송일을 센다. 답은 [reply.md](reply.md)의 메일 제목 날짜.
+
