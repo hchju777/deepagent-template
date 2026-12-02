@@ -89,7 +89,7 @@ class EngineDeps:
     # R3-1 ① — 입구 노드의 재료(접수 읽기·identity 필드, `intake_map.intake_spec`). None이면(사람이 연 케이스, 대본) 입구를 안 돈다.
     intake: IntakeSpec | None = None
     # R3-3 ② — 클래스 이름 → 서비스들(홉 표의 `[서비스]`; 같은 이름이 두 레포면 둘 다 — 가르기는 ②-b; 못 가른 파일은 그 레포의 서비스 전부).
-    # 걷기의 30초 상한에 쓰는 시계(규율 2) — None이면 시간 상한이 없다(깊이·읽기 상한은 그대로).
+    # 걷기의 시간 상한(안전장치, R3-5z ㉜)에 쓰는 시계(규율 2) — None이면 시간 상한이 없다(깊이·읽기 상한은 그대로).
     class_services: dict = field(default_factory=dict)
     # R3-4 ① — 서비스 → 레포(`DeployedCode.service_repos`). 걷기가 같은 클래스 이름을 **레포 단위**로 가르고, 한 레포를 여러 서비스가 공유하면
     # 표에 그렇게 적는다(측정 #10 P0 2). 비어 있으면 서비스가 곧 레포다(전과 같다).

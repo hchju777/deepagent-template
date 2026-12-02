@@ -145,12 +145,53 @@ async def test_걷기의_상한은_깊이_읽기_시간이고_상한에서_멈�
         def __init__(self):
             self.n = 0
 
-        def __call__(self):
+        def __call__(self):                                                                  # 부를 때마다 상한의 2/3씩 — 두 번째 확인에서 넘는다
             self.n += 1
-            return T0 + timedelta(seconds=20 * (self.n - 1))
+            return T0 + timedelta(seconds=MAX_SECONDS * 2 / 3 * (self.n - 1))
 
     walk = (await run_walk(_state(), runner=_Reads(many), classes=frozenset({"W0"}), clock=Clock()))["walk"]
     assert walk.stopped == f"{MAX_SECONDS:.0f}초 상한 — W0의 k1부터는 리드가" and walk.reads == 1 and walk.seconds > MAX_SECONDS
+
+
+class _Timed:
+    """읽기마다 그 초가 흐르는 실행기 — 실접속 읽기의 시간을 흉내. `clock`이 그 시간을 돌려준다."""
+
+    def __init__(self, inner, seconds):
+        self._inner, self._seconds, self._now = inner, seconds, 0.0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def run(self, task, *, case):
+        self._now += self._seconds
+        return await self._inner.run(task, case=case)
+
+    def clock(self):
+        return T0 + timedelta(seconds=self._now)
+
+
+async def test_걷기는_깊이와_읽기_수로_멈추고_시간_상한은_읽기_15건_x_8초의_안전장치다():
+    """실접속 판 #41 2-a: 실접속 읽기 1건 ≈ 3.5초라 30초 상한이 홉 8에서 걷기를 멈췄고, 재생 판은 같은 데이터로 홉 9까지 갔다 — 걷기 결과가 망 속도에 따라
+    달라졌다. 걷기는 깊이·읽기 수(4·15)로만 멈추고, 시간 상한은 읽기 15건 × 8초의 안전장치다(R3-5z ㉜)."""
+    assert (MAX_DEPTH, MAX_READS, MAX_SECONDS) == (4, 15, 120.0)
+    many = {("code.resources", "W0"): _res("W0", [(f"k{i}", "rediskey") for i in range(1, 21)]),
+            **{("redis.get", f"k{i}"): _value(n=i) for i in range(1, 21)}}
+    fast = (await run_walk(_state(), runner=_Reads(many), classes=frozenset({"W0"}), clock=lambda: T0))["walk"]
+    for seconds in (3.5, 8.0):                                                               # 측정한 읽기 시간, 안전장치의 끝
+        timed = _Timed(_Reads(many), seconds)
+        walk = (await run_walk(_state(), runner=timed, classes=frozenset({"W0"}), clock=timed.clock))["walk"]
+        assert walk.stopped == f"읽기 {MAX_READS} 상한 — W0의 k{MAX_READS}부터는 리드가" and walk.reads == MAX_READS, seconds
+        assert walk.hops == fast.hops and walk.next_hop() == fast.next_hop() and walk.stopped == fast.stopped, seconds   # 닿는 시간만 다르다
+    chain = {}
+    for i in range(5):
+        chain[("code.resources", f"W{i}")] = _res(f"W{i}", [(f"k{i + 1}", "rediskey")])
+        chain[("redis.get", f"k{i + 1}")] = _value(record=[], metadata={"event_type": f"W{i + 1}"})
+    timed = _Timed(_Reads(chain), 8.0)
+    walk = (await run_walk(_state(), runner=timed, classes=frozenset(f"W{i}" for i in range(6)), clock=timed.clock))["walk"]
+    assert walk.stopped == f"깊이 {MAX_DEPTH} 상한 — W4부터는 리드가"
+    timed = _Timed(_Reads(many), 9.0)                                                         # 안전장치를 넘으면 지금처럼 그 사실로
+    walk = (await run_walk(_state(), runner=timed, classes=frozenset({"W0"}), clock=timed.clock))["walk"]
+    assert walk.stopped == "120초 상한 — W0의 k14부터는 리드가" and walk.reads == 14                       # 첫 읽기가 W0의 자원이라 14번째 다음은 k14
 
 
 def test_상태는_없음_0행_빈_배열만_나쁘고_정상이면_행_요약을_단다():
@@ -656,8 +697,8 @@ async def test_시간_상한은_메시지_읽기에_쓴_시간을_빼고_잰다(
         def __init__(self):
             self.n = 0
 
-        def __call__(self):
-            return T0 + timedelta(seconds=20 * self.n)
+        def __call__(self):                                                                  # 한 칸이 상한의 2/3 — 느린 읽기 한 번(두 칸)이 상한을 넘는다
+            return T0 + timedelta(seconds=MAX_SECONDS * 2 / 3 * self.n)
 
     class Slow(_Reads):
         def __init__(self, table, clock, slow):
@@ -666,7 +707,7 @@ async def test_시간_상한은_메시지_읽기에_쓴_시간을_빼고_잰다(
 
         async def run(self, task, *, case):
             if task.action == self.slow:
-                self.clock.n += 2                                                            # 그 읽기 한 번에 40초
+                self.clock.n += 2                                                            # 그 읽기 한 번에 상한의 4/3
             return await super().run(task, case=case)
 
     table = {("code.resources", "W0"): _res("W0", [("in:a:{line}", "rediskey")]),
@@ -675,7 +716,7 @@ async def test_시간_상한은_메시지_읽기에_쓴_시간을_빼고_잰다(
              ("code.resources", "W1"): _res("W1", [])}
     clock = Clock()
     walk = (await run_walk(_pointed(), runner=Slow(table, clock, "kafka.message_at"), classes=frozenset({"W0", "W1"}), clock=clock))["walk"]
-    assert "상한" not in walk.stopped and walk.stopped.startswith("입력을 모른다 — W1") and walk.seconds >= 40
+    assert "상한" not in walk.stopped and walk.stopped.startswith("입력을 모른다 — W1") and walk.seconds >= MAX_SECONDS * 4 / 3
     assert [h.key for h in walk.hops] == ["alarm:stats:L1", "in:a:L1", "t[0]@5"]
     clock = Clock()
     walk = (await run_walk(_pointed(), runner=Slow(table, clock, "redis.get"), classes=frozenset({"W0", "W1"}), clock=clock))["walk"]

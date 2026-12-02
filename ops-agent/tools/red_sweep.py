@@ -4417,7 +4417,13 @@ CASES += [
  ('다음 평일이 그 날 자신을 센다', RWIN, '    cursor = day + _DAY\n    for _ in range(7):', '    cursor = day\n    for _ in range(7):', ['tests/report/test_window.py::test_다음_평일', 'tests/report/test_window.py::test_다음_평일은_빼는_요일을_따른다']),
  ('파일 이름에 발송일을 넣는다', RPUB, '    return report_path(directory, scenario_name, window.yesterday)\n', '    return report_path(directory, scenario_name, next_business_day(window.yesterday, excluded={5, 6}))\n', ['tests/report/test_publish.py::test_발행은_제목에_발송일_파일_이름에_기준일', 'tests/test_cli.py::test_report_run의_제목에_발송일이_들어가고_파일_이름은_기준일이다']),
 ]
-assert len(CASES) >= 1771, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 12a-R3-5z ㉜ — 걷기 시간 상한은 안전장치(120초 = 읽기 15 × 8초): 걷기는 깊이·읽기 수(4·15)로 멈추고, 넘으면 지금처럼 N초 상한을 사실로 (실접속 판 #41 2-a) ──
+CASES += [
+ ('걷기 시간 상한을 30초로 둔다', WK, 'MAX_SECONDS = 120.0\n', 'MAX_SECONDS = 30.0\n', ['tests/application/test_walk.py::test_걷기는_깊이와_읽기_수로_멈추고_시간_상한은_읽기_15건_x_8초의_안전장치다']),
+ ('걷기 시간 상한을 읽기 15 × 8초보다 짧게 둔다', WK, 'MAX_SECONDS = 120.0\n', 'MAX_SECONDS = 119.0\n', ['tests/application/test_walk.py::test_걷기는_깊이와_읽기_수로_멈추고_시간_상한은_읽기_15건_x_8초의_안전장치다']),
+ ('시간 상한의 멈춤 글에 상한 초를 안 적는다', WK, '            return f"{MAX_SECONDS:.0f}초 상한 — {writer}의 {label}부터는 리드가"\n', '            return f"시간 상한 — {writer}의 {label}부터는 리드가"\n', ['tests/application/test_walk.py::test_걷기는_깊이와_읽기_수로_멈추고_시간_상한은_읽기_15건_x_8초의_안전장치다', 'tests/application/test_walk.py::test_걷기의_상한은_깊이_읽기_시간이고_상한에서_멈추면_다음_홉은_그_자리의_resources다', 'tests/application/test_walk.py::test_시간_상한은_메시지_읽기에_쓴_시간을_빼고_잰다']),
+]
+assert len(CASES) >= 1774, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:
