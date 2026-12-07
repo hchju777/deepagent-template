@@ -342,11 +342,12 @@ async def test_판정용_lines는_실제_걷기가_쓴_병합_주_두_꼴만_빼
     table = {("code.resources", "W0"): _res("W0", [("in:a:{line}", "rediskey"), ("ref:{line}", "rediskey")]),
              ("redis.get", "in:a:L1"): _value(rows=[{"ws": "", "n": 1}]),
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"code": "B", "zz": None}])}
-    merges = [MergeHit(path="w0.py", line=5, text="", left=["ws"], right=["ws"], how="left"),
-              MergeHit(path="w0.py", line=9, text="", left=["code"], right=["zz"])]
+    merges = [MergeHit(path="w0.py", line=5, text="", left=["ws"], right=["ws"], how="left", left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"]),
+              MergeHit(path="w0.py", line=9, text="", left=["code"], right=["zz"], left_from=["rediskey:ref:{line}"], right_from=["rediskey:ref:{line}"])]
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=merges)})
     walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
-    assert len(walk.notes) == 2 and all(any(m in n for m in JOIN_NOTE_MARKS) for n in walk.notes), walk.notes
+    assert len(walk.notes) == 2 and [any(m in n for m in JOIN_NOTE_MARKS) for n in walk.notes] == [True, True], walk.notes
+    assert "left 병합이라 행은 남는다" in walk.notes[0] and "한 입력 ref:L1에만 있다" in walk.notes[1]
     repo_note = "W0는 레포 2곳(a, b)에 있다 — in:a:{line}을 선언한 a로 골랐다"
     both = walk.model_copy(update={"notes": [*walk.notes, repo_note]})
     full, verdict = both.lines(), both.lines(join_notes=False)
@@ -741,26 +742,33 @@ async def test_메시지_읽기가_한_번_실패하면_같은_걷기의_다음_
 # ── R3-5g ④-b — 조인 검사: 병합식의 키 필드로 두 입력의 값이 겹치는지 ──
 
 def test_join_check는_병합식의_키_필드를_가진_두_입력의_값이_하나도_안_겹칠_때만_짝_없음이다():
-    """P1-5(사람 결정 10-20): 코드 비교식이 아니라 양쪽 데이터의 키 차이로만 보이는 거름 — 병합식(AST 사실)의 필드로 읽은 두 입력의 값 집합을 센다. 변수를
-    따라가지 않는다: 왼쪽 키 필드를 전부 가진 입력이 왼쪽, 오른쪽 키 필드를 가진 다른 입력이 오른쪽. 한쪽이 비었거나 겹치는 값이 하나라도 있으면 아니다."""
+    """P1-5(사람 결정 10-20) → R3-5z ㊱(재생 판 #45 5): 왼쪽은 병합 호출의 왼쪽 피연산자가 온 읽은 입력, 오른쪽은 오른쪽 피연산자가 온 다른 읽은 입력(병합식 조회가 코드로
+    거슬러 간 출처). 키 필드 이름만으로 고르면 두 입력이 두 이름을 다 가질 때 뒤바뀐 쌍이 나왔다. 한쪽을 못 정했거나 비었거나 겹치는 값이 하나라도 있으면 아니다."""
     from src.application.walk import join_check
     from src.domain.case import MergeHit
 
-    m = MergeHit(path="j.py", line=7, text="x.merge(y, left_on='ws', right_on='code')", left=["ws"], right=["code"])
-    events = ("ev:L1", "t-2.e1", [{"ws": "", "n": 1}, {"ws": "", "n": 2}], "", None, "ev:{line}")
-    ref = ("ref", "t-3.e1", [{"code": "A1"}, {"code": "A2"}, {"code": "A3"}, {"code": "A4"}], "", None, "ref")
-    other = ("st:L1", "t-4.e1", [{"id": 1}], "", None, "st:{line}")
+    m = MergeHit(path="j.py", line=7, text="x.merge(y, left_on='ws', right_on='code')", left=["ws"], right=["code"],
+                 left_from=["rediskey:ev:{line}"], right_from=["rediskey:ref"])
+    events = ("ev:L1", "t-2.e1", [{"ws": "", "n": 1}, {"ws": "", "n": 2}], "rediskey:ev:{line}")
+    ref = ("ref", "t-3.e1", [{"code": "A1"}, {"code": "A2"}, {"code": "A3"}, {"code": "A4"}], "rediskey:ref")
+    other = ("st:L1", "t-4.e1", [{"id": 1}, {"ws": "", "code": "Z"}], "rediskey:st:{line}")
     got = join_check([m], [events, ref, other])
     assert [(a, b, note) for a, b, note, _ in got] == [(("ev:L1", "t-2.e1"), ("ref", "t-3.e1"),
                                                         "ev:L1.ws {''} ↔ ref.code {'A1', 'A2', 'A3', …} 겹침 0 (inner 병합)")]
-    assert join_check([m], [("ev:L1", "t-2.e1", [{"ws": "A2"}], "", None, "ev:{line}"), ref]) == []            # 하나라도 겹치면 아니다
-    assert join_check([m], [("ev:L1", "t-2.e1", [], "", None, "ev:{line}"), ref]) == []                          # 빈 쪽은 겹침을 셀 수 없다
+    assert join_check([m], [("ev:L1", "t-2.e1", [{"ws": "A2"}], "rediskey:ev:{line}"), ref]) == []            # 하나라도 겹치면 아니다
+    assert join_check([m], [("ev:L1", "t-2.e1", [], "rediskey:ev:{line}"), ref]) == []                          # 빈 쪽은 겹침을 셀 수 없다
     assert join_check([m], [events]) == [] and join_check([], [events, ref]) == []
-    same = MergeHit(path="j.py", line=9, text="x.merge(y, on=['ws', 'd'])", left=["ws", "d"], right=["ws", "d"])
-    a = ("a", "t-2.e1", [{"ws": "x", "d": 1}], "", None, "a")
-    b = ("b", "t-3.e1", [{"ws": "x", "d": 2}], "", None, "b")
-    pairs = join_check([same], [a, b])
-    assert len(pairs) == 1 and pairs[0][2] == "a.ws+d {('x', 1)} ↔ b.ws+d {('x', 2)} 겹침 0 (inner 병합)"        # 같은 필드면 한 쌍만, 키는 묶음
+    # 출처를 모르거나 출처의 입력을 안 읽었으면 세지 않는다 — 같은 이름 필드를 가진 다른 입력(st:L1)으로 대신하지 않는다
+    assert join_check([m.model_copy(update={"left_from": []})], [events, ref, other]) == []
+    assert join_check([m.model_copy(update={"left_from": ["rediskey:gone"]})], [events, ref, other]) == []
+    # 두 입력이 두 키 이름을 다 가져도 쌍은 피연산자가 온 입력 그대로 하나 — 뒤바뀐 쌍이 없다
+    both = ("both", "t-5.e1", [{"ws": "Z", "code": "Z9"}], "rediskey:both")
+    ref2 = ("ref", "t-3.e1", [{"code": "A1", "ws": "W"}], "rediskey:ref")
+    flipped = m.model_copy(update={"left_from": ["rediskey:both"]})
+    assert [(a, b) for a, b, _, _ in join_check([flipped], [ref2, both])] == [(("both", "t-5.e1"), ("ref", "t-3.e1"))]
+    same = MergeHit(path="j.py", line=9, text="x.merge(y, on=['ws', 'd'])", left=["ws", "d"], right=["ws", "d"], left_from=["rediskey:a"], right_from=["rediskey:b"])
+    pairs = join_check([same], [("a", "t-2.e1", [{"ws": "x", "d": 1}], "rediskey:a"), ("b", "t-3.e1", [{"ws": "x", "d": 2}], "rediskey:b")])
+    assert len(pairs) == 1 and pairs[0][2] == "a.ws+d {('x', 1)} ↔ b.ws+d {('x', 2)} 겹침 0 (inner 병합)"        # 키는 묶음
 
 
 async def test_걷기는_병합식의_두_입력이_안_겹치면_둘_다_나쁨으로_적고_쓴_쪽으로_한_홉_더_가며_멈춤은_병합_0건이다():
@@ -773,7 +781,7 @@ async def test_걷기는_병합식의_두_입력이_안_겹치면_둘_다_나쁨
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"ws": "B"}]),
              ("code.resources", "W1"): _res("W1", [("up:{line}", "rediskey")]),
              ("redis.get", "up:L1"): _value(rows=[{"ws": "", "n": 1}])}
-    merge = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, on='ws')", left=["ws"], right=["ws"])
+    merge = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, on='ws')", left=["ws"], right=["ws"], left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[merge])})
     walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0", "W1"}), lookup=lookup, clock=lambda: T0))["walk"]
     by_key = {h.key: h for h in walk.hops}
@@ -801,7 +809,7 @@ async def test_inner가_아닌_병합의_겹침_0은_나쁨이_아니라_주로�
              ("redis.get", "in:a:L1"): _value(rows=[{"ws": "", "n": 1}, {"ws": "", "n": 2}]),
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"ws": "B"}])}
     for how in ("left", "outer"):
-        merge = MergeHit(path="w0.py", line=5, text=f"pd.merge(a, b, on='ws', how='{how}')", left=["ws"], right=["ws"], how=how)
+        merge = MergeHit(path="w0.py", line=5, text=f"pd.merge(a, b, on='ws', how='{how}')", left=["ws"], right=["ws"], how=how, left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
         lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[merge])})
         walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
         by_key = {h.key: h for h in walk.hops}
@@ -811,27 +819,34 @@ async def test_inner가_아닌_병합의_겹침_0은_나쁨이_아니라_주로�
 
 
 async def test_병합식의_키_필드를_가진_입력_행이_없으면_겹침을_못_센다는_주가_남는다():
-    """측정 #18 P0-a의 다른 가능성: 작업자 배지의 병합식이 안 세어진 것이 "키 필드가 읽은 입력 행에 없어서"일 수 있다(변환 뒤 이름이 다르다) — 다음 판이
-    그것을 보이게 한다. 어느 쪽이 없는지까지. 읽은 입력이 없으면(입력을 모른다) 이 주는 없다."""
+    """측정 #18 P0-a의 다른 가능성(키 필드가 읽은 입력 행에 없다) → R3-5z ㊱(재생 판 #45 2·5): 두 쪽 입력은 코드가 거슬러 간 출처로 고른다 — 그 쪽을 못 정하면(코드에서 못
+    따라감·출처의 입력을 안 읽음·출처의 입력에 키 필드 없음·여럿) 어느 쪽이 왜인지 주에 남긴다. 이름만 같은 다른 입력은 후보가 아니다. 클래스가 받는 값은 메시지 입력과
+    맞는다. 읽은 입력이 없으면(입력을 모른다) 이 주는 없다."""
     from src.application.walk import join_unmatched
     from src.domain.case import MergeHit
 
     table = {("code.resources", "W0"): _res("W0", [("in:a:{line}", "rediskey"), ("ref:{line}", "rediskey")]),
              ("redis.get", "in:a:L1"): _value(rows=[{"ws": "", "n": 1}, {"ws": "", "n": 2}]),
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"ws": "B"}])}
-    both = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, on='code')", left=["code"], right=["code"])
-    right = MergeHit(path="w0.py", line=9, text="pd.merge(a, b, left_on='ws', right_on='code')", left=["ws"], right=["code"])
+    both = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, on='code')", left=["code"], right=["code"], left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
+    right = MergeHit(path="w0.py", line=9, text="pd.merge(a, b, left_on='ws', right_on='code')", left=["ws"], right=["code"], left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[both, right])})
     walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
     assert not any(h.bad for h in walk.hops[1:]) and walk.stopped == "입력이 다 정상 — W0"
-    assert walk.notes == ["W0: 병합식 w0.py:L5의 키 필드(code ↔ code)를 가진 입력 행이 양쪽에 없다 — 겹침을 못 센다",
-                          "W0: 병합식 w0.py:L9의 키 필드(ws ↔ code)를 가진 입력 행이 오른쪽에 없다 — 겹침을 못 센다"]
-    inputs = [("ev", "e1", [{"ws": "", "n": 1}], "", None, "ev"), ("ref", "e2", [{"id": "A"}], "", None, "ref")]
-    # n ↔ ws는 양쪽 다 있지만 한 입력(ev)에만 — 짝이 안 나온다(R3-5i ①)
-    assert [why for _, why in join_unmatched([both, right, MergeHit(path="w0.py", line=1, text="", left=["n"], right=["ws"])], inputs)] == [
-        "키 필드(code ↔ code)를 가진 입력 행이 양쪽에 없다", "키 필드(ws ↔ code)를 가진 입력 행이 오른쪽에 없다", "키 필드(n ↔ ws)를 가진 행이 한 입력 ev에만 있다"]
-    # 왼쪽만 없는 병합식
-    assert [why for _, why in join_unmatched([MergeHit(path="w0.py", line=2, text="", left=["zz"], right=["ws"])], inputs)] == ["키 필드(zz ↔ ws)를 가진 입력 행이 왼쪽에 없다"]
+    assert walk.notes == ["W0: 병합식 w0.py:L5의 키 필드(code ↔ code)의 입력을 못 정했다: 왼쪽 — in:a:L1에 키 필드 code가 없다 · 오른쪽 — ref:L1에 키 필드 code가 없다"
+                          " — 겹침을 못 센다",
+                          "W0: 병합식 w0.py:L9의 키 필드(ws ↔ code)의 입력을 못 정했다: 오른쪽 — ref:L1에 키 필드 code가 없다 — 겹침을 못 센다"]
+    ev, ref = ("ev", "e1", [{"ws": "", "n": 1}], "rediskey:ev"), ("ref", "e2", [{"id": "A", "code": "A"}], "rediskey:ref")
+    msg = ("t[0]@5", "e3", [{"ws": "Z", "code": "B"}], "topic:t")
+    m = MergeHit(path="w0.py", line=1, text="", left=["ws"], right=["code"])
+    whys = [why for _, why in join_unmatched([m, m.model_copy(update={"left_from": ["rediskey:gone"], "right_from": ["rediskey:ref"]}),
+                                               m.model_copy(update={"left_from": ["rediskey:ev", "param:run.rows"], "right_from": ["rediskey:ref"]}),
+                                               m.model_copy(update={"left_from": ["rediskey:ev"], "right_from": ["rediskey:ref"]})], [ev, ref, msg])]
+    assert whys == ["키 필드(ws ↔ code)의 입력을 못 정했다: 왼쪽 — 코드에서 그 프레임이 어디서 오는지 못 따라갔다 · 오른쪽 — 코드에서 그 프레임이 어디서 오는지 못 따라갔다",
+                    "키 필드(ws ↔ code)의 입력을 못 정했다: 왼쪽 — 그 프레임은 gone에서 오는데 이 걷기가 그 입력을 안 읽었다",
+                    "키 필드(ws ↔ code)의 입력을 못 정했다: 왼쪽 — 출처와 맞고 키 필드를 가진 입력이 여럿이다(ev, t[0]@5)"]     # 받는 값은 메시지 입력과 맞는다
+    # 출처로 고르면 이름이 같은 메시지 입력(code도 있다)은 상대 후보가 아니다 — 두 쪽이 다른 입력이면 여기 말고 join_check가 센다
+    assert whys[3:] == []
 
 
 # ── R3-5h ② — inner 아닌 병합의 겹침 0 + 이어진 호출의 채움값을 거르는 줄 ──
@@ -861,7 +876,7 @@ async def test_inner가_아닌_병합의_겹침_0에_이어진_호출의_채움�
              ("redis.get", "in:a:L1"): _value(rows=[{"ws": "", "n": 1}, {"ws": "", "n": 2}]),
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"ws": "B"}])}
     merge = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, on='ws', how='outer').pipe(fill_blanks, '-')", left=["ws"], right=["ws"], how="outer",
-                     chained=("pipe", "-"))
+                     chained=("pipe", "-"), left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
     hit = FilterHit(path="w0.py", line=9, text='rows = rows[rows["n"] != "-"]', repo="r", field="n", value="-", op="!=")
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[merge]), ("W0", (("n", "-"),)): FilterScan(files=["w0.py"], checked=["n"], hits=[hit])})
     walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
@@ -893,14 +908,20 @@ async def test_양쪽_키_필드를_가진_행이_한_입력에만_있으면_짝
     table = {("code.resources", "W0"): _res("W0", [("in:a:{line}", "rediskey"), ("ref:{line}", "rediskey")]),
              ("redis.get", "in:a:L1"): _value(rows=[{"wsCode": "", "n": 1}, {"wsCode": "", "n": 2}]),
              ("redis.get", "ref:L1"): _value(codes=[{"code": "A", "ws": None}, {"code": "B", "ws": None}])}
-    merge = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, left_on='code', right_on='ws')", left=["code"], right=["ws"])
+    merge = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, left_on='code', right_on='ws')", left=["code"], right=["ws"],
+                     left_from=["rediskey:ref:{line}"], right_from=["rediskey:ref:{line}"])
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[merge])})
     walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
     assert not any(h.bad for h in walk.hops[1:]) and walk.stopped == "입력이 다 정상 — W0"
     assert walk.notes == ["W0: 병합식 w0.py:L5의 키 필드(code ↔ ws)를 가진 행이 한 입력 ref:L1에만 있다(오른쪽 ws 값 전부 None) — 겹침을 못 센다"]
-    inputs = [("ref", "e2", [{"code": "A", "ws": None}, {"code": "B", "ws": "x"}], "", None, "ref")]
+    # 오른쪽 피연산자가 실제로 원천(in:a)에서 오면 — 그 입력에 ws가 없다(이름이 같은 기준표의 ws 열은 후보가 아니다, 재생 판 #45 5)
+    real = merge.model_copy(update={"right_from": ["rediskey:in:a:{line}"]})
+    walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=_Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[real])}),
+                           clock=lambda: T0))["walk"]
+    assert walk.notes == ["W0: 병합식 w0.py:L5의 키 필드(code ↔ ws)의 입력을 못 정했다: 오른쪽 — in:a:L1에 키 필드 ws가 없다 — 겹침을 못 센다"]
+    inputs = [("ref", "e2", [{"code": "A", "ws": None}, {"code": "B", "ws": "x"}], "rediskey:ref:{line}")]
     assert [why for _, why in join_unmatched([merge], inputs)] == ["키 필드(code ↔ ws)를 가진 행이 한 입력 ref에만 있다"]       # 값이 하나라도 있으면 꼬리 없음
-    both = [("ref", "e2", [{"code": None, "ws": None}], "", None, "ref")]
+    both = [("ref", "e2", [{"code": None, "ws": None}], "rediskey:ref:{line}")]
     assert [why for _, why in join_unmatched([merge], both)] == ["키 필드(code ↔ ws)를 가진 행이 한 입력 ref에만 있다(왼쪽 code·오른쪽 ws 값 전부 None)"]
 
 
@@ -911,9 +932,9 @@ def test_한_입력뿐일_때_None_꼬리는_필드별이다():
     from src.application.walk import join_unmatched
     from src.domain.case import MergeHit
 
-    m = MergeHit(path="w0.py", line=5, text="", left=["code"], right=["ws", "line", "shift"])
+    m = MergeHit(path="w0.py", line=5, text="", left=["code"], right=["ws", "line", "shift"], left_from=["rediskey:ref"], right_from=["rediskey:ref"])
     rows = [{"code": "A", "ws": None, "line": "L1", "shift": None}, {"code": "B", "ws": None, "line": "L2", "shift": "D"}]
-    inputs = [("ref", "e2", rows, "", None, "ref")]
+    inputs = [("ref", "e2", rows, "rediskey:ref")]
     assert [why for _, why in join_unmatched([m], inputs)] == ["키 필드(code ↔ ws+line+shift)를 가진 행이 한 입력 ref에만 있다(오른쪽 ws 값 전부 None)"]
 
 
@@ -960,7 +981,7 @@ async def test_채움값_검사도_등호_비교식은_거르는_줄로_안_세�
              ("redis.get", "in:a:L1"): _value(rows=[{"ws": "", "n": 1}, {"ws": "", "n": 2}]),
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"ws": "B"}])}
     merge = MergeHit(path="w0.py", line=5, text="pd.merge(a, b, on='ws', how='outer').pipe(fill_blanks, '-')", left=["ws"], right=["ws"], how="outer",
-                     chained=("pipe", "-"))
+                     chained=("pipe", "-"), left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[merge]),
                       ("W0", (("n", "-"),)): FilterScan(files=["w0.py"], checked=["n"], hits=[_keep("w0.py", 9, "n", "-")])})
     walk = (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
@@ -1864,7 +1885,7 @@ async def test_병합_뒤_채움값이_이어_온_나쁜_단일값과_같으면_
              ("code.resources", "W1"): _res("W1", [("src:{line}", "rediskey")]),
              ("redis.get", "src:L1"): {"type": "string", "value": json.dumps([{"id": i, "wsCode": ""} for i in range(4)])}}
     merge = MergeHit(path="w1.py", line=5, text="a.merge(b, left_on='code', right_on='ws', how='outer').fillna('-')", left=["code"], right=["ws"],
-                     how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
+                     how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)], source_from={"ws": ["rediskey:src:{line}"]}, left_from=["rediskey:ref"], right_from=["rediskey:src:{line}"])
     both = (("lvl", "x"), ("wg", "-"))
 
     async def walked(merges):
@@ -1882,11 +1903,13 @@ async def test_병합_뒤_채움값이_이어_온_나쁜_단일값과_같으면_
         plain = await walked([other])
         assert plain.stopped == "입력이 다 정상 — W1 (단일값이 든 비교식 proc/job.py:L50)" and plain.fill == ""
     # 입력에서 그 필드가 단일값이 아니거나 어떤 행에 없으면 사실이 아니다
-    mixed = [("src:L1", "e", [{"wsCode": ""}, {"wsCode": "B"}])]
-    gone = [("src:L1", "e", [{"wsCode": ""}, {"id": 2}])]
+    mixed = [("src:L1", "e", [{"wsCode": ""}, {"wsCode": "B"}], "rediskey:src:{line}")]
+    gone = [("src:L1", "e", [{"wsCode": ""}, {"id": 2}], "rediskey:src:{line}")]
     assert fill_source([merge], ("wg", "-"), mixed) == "" and fill_source([merge], ("wg", "-"), gone) == ""
-    assert fill_source([merge], None, [("src:L1", "e", [{"wsCode": ""}])]) == ""
-    assert fill_source([merge], ("wg", "-"), [("src:L1", "e", [{"wsCode": ""}])]).endswith("src:L1 1행 전부 ''")
+    one = [("src:L1", "e", [{"wsCode": ""}], "rediskey:src:{line}")]
+    assert fill_source([merge], None, one) == "" and fill_source([merge], ("wg", "-"), one).endswith("src:L1 1행 전부 ''")
+    # 그 필드를 읽는 프레임이 다른 입력에서 오면 — 이름이 같은 필드를 가진 입력이라도 사실이 아니다(재생 판 #45 2)
+    assert fill_source([merge.model_copy(update={"source_from": {"ws": ["rediskey:other"]}})], ("wg", "-"), one) == ""
 
 
 # ── R3-5z ⑳ — 컬럼 이름 변환을 거쳐 입력 필드를 잇는다(측정 #35 후속 1) ──
@@ -1900,52 +1923,100 @@ def test_병합_키를_만든_필드가_입력_행에_없으면_컬럼_이름_�
 
     steps = [("sub", "(.)([A-Z][a-z]+)", "\\1_\\2"), ("sub", "([a-z0-9])([A-Z])", "\\1_\\2"), ("lower",)]
     merge = MergeHit(path="wk/proc.py", line=9, text="", left=["ws"], right=["code"], how="outer", chained=("fillna", "-"),
-                     sources=[("ws", "ws_code", "wk/proc.py", 8)], rename=steps, rename_at="to_snake(wk/base.py:L7)")
-    camel = [("src:L1", "e", [{"wsCode": "", "n": 1}, {"wsCode": "", "n": 2}])]
+                     sources=[("ws", "ws_code", "wk/proc.py", 8)], rename=steps, rename_at="to_snake(wk/base.py:L7)", source_from={"ws": ["rediskey:src:{line}"]})
+    camel = [("src:L1", "e", [{"wsCode": "", "n": 1}, {"wsCode": "", "n": 2}], "rediskey:src:{line}")]
     base = ("병합 뒤 fillna('-')가 이어 온 단일값 wg='-'와 같다(wk/proc.py:L9) · 병합 키 ws ← 입력 필드 ws_code(wk/proc.py:L8): src:L1 2행 전부 ''")
     assert fill_source([merge], ("wg", "-"), camel) == f"{base} — 입력 필드 wsCode가 to_snake(wk/base.py:L7) 뒤 ws_code"
     # 변환이 없으면 전처럼 못 잇는다 · 이름이 그대로 있으면 변환 없이(꼬리 없음)
     assert fill_source([merge.model_copy(update={"rename": [], "rename_at": ""})], ("wg", "-"), camel) == ""
-    assert fill_source([merge], ("wg", "-"), [("src:L1", "e", [{"ws_code": ""}, {"ws_code": ""}])]) == base
+    assert fill_source([merge], ("wg", "-"), [("src:L1", "e", [{"ws_code": ""}, {"ws_code": ""}], "rediskey:src:{line}")]) == base
     # 변환한 이름이 단일값이 아니면 사실이 아니다
-    assert fill_source([merge], ("wg", "-"), [("src:L1", "e", [{"wsCode": ""}, {"wsCode": "B"}])]) == ""
+    assert fill_source([merge], ("wg", "-"), [("src:L1", "e", [{"wsCode": ""}, {"wsCode": "B"}], "rediskey:src:{line}")]) == ""
     assert renamed_by(steps, "alarmCode") == "alarm_code" and renamed_by(steps, 3) is None and renamed_by([("sub", "(", "")], "x") is None
 
 
 # ── R3-5z ㉝ — 병합 짝을 센다(실접속 판 #33 2-b c-8) ──
 
 def test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다():
-    """실접속 판 #33 2-b c-8: 원천 필드는 대부분 공백이고 값 있는 행은 기준표에 없는 한 값이라 병합 짝이 0인데, 키를 코드에서 입력 필드로 만들어 `join_check`·
-    `join_unmatched`가 이름으로 못 찾았다. 키 열이 `sources`로 입력 필드에 이어지면 그 필드(없으면 이름 변환을 거친 이름)로, 상대는 같은 자리의 상대 키를 가진 다른
-    입력으로 센다. 필드가 없는 행은 공백이다(`df.get`). 짝 0은 있는 값이 0이고 공백 행이 상대 공백과 짝이 될 수 없을 때."""
+    """실접속 판 #33 2-b c-8 → 재생 판 #45: 입력 쪽은 그 필드를 읽는 프레임의 출처와 맞는 읽은 입력, 상대 쪽은 병합 호출의 다른 피연산자의 출처와 맞는 읽은 입력(R3-5z ㊱).
+    이름만 같은 필드를 가진 다른 입력은 후보가 아니다 — 못 정하면 세지 않고 까닭. 필드가 없는 행은 공백(null)이다. 짝 0은 있는 값이 0이고 공백 행도 상대와 짝이 안 될 때."""
     from src.application.walk import join_pairs
     from src.domain.case import MergeHit
 
     steps = [("sub", "(.)([A-Z][a-z]+)", "\\1_\\2"), ("sub", "([a-z0-9])([A-Z])", "\\1_\\2"), ("lower",)]
     merge = MergeHit(path="m.py", line=15, text="", left=["wg"], right=["code"], how="outer", chained=("fillna", "-"),
-                     sources=[("wg", "ws_code", "m.py", 14)], rename=steps, rename_at="to_snake(t.py:L5)")
+                     sources=[("wg", "ws_code", "m.py", 14)], rename=steps, rename_at="to_snake(t.py:L5)",
+                     source_from={"wg": ["rediskey:feed:events:{line}"]}, left_from=["rediskey:feed:events:{line}"], right_from=["rediskey:feed:ref"])
     events = [{"wsCode": ""}] * 3 + [{"wsCode": "ZZ9"}, {"wsCode": "ZZ9"}, {"id": 9}]
     ref = [{"code": "A1"}, {"code": "B2"}]
-    inputs = [("feed:events:L1", "e1", events), ("feed:ref", "e2", ref)]
+    E, R = "rediskey:feed:events:{line}", "rediskey:feed:ref"
+    inputs = [("feed:events:L1", "e1", events, E), ("feed:ref", "e2", ref, R)]
     [got] = join_pairs([merge], inputs)
-    assert got.fact == ("m.py:L15(outer) 키 wg ← 입력 필드 ws_code(m.py:L14): feed:events:L1 6행 중 키 공백 4 · feed:ref.code에 있는 값 0행 · 없는 값 2행(예: 'ZZ9')"
-                        " — 입력 필드 wsCode가 to_snake(t.py:L5) 뒤 ws_code")
-    assert got.unpaired and got.merge is merge
-    some = join_pairs([merge], [("feed:events:L1", "e1", events + [{"wsCode": "A1"}]), ("feed:ref", "e2", ref)])[0]
+    assert got.fact == ("m.py:L15(outer) 키 wg ← 입력 필드 ws_code(m.py:L14): feed:events:L1 6행 중 키 공백 4(NA 1행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 없음) · "
+                        "feed:ref.code에 있는 값 0행 · 없는 값 2행(예: 'ZZ9') — 입력 필드 wsCode가 to_snake(t.py:L5) 뒤 ws_code")
+    assert got.unpaired and got.merge is merge and got.why == ""
+    some = join_pairs([merge], [("feed:events:L1", "e1", events + [{"wsCode": "A1"}], E), ("feed:ref", "e2", ref, R)])[0]
     assert "feed:ref.code에 있는 값 1행(예: 'A1') · 없는 값 2행(예: 'ZZ9')" in some.fact and not some.unpaired
-    assert not join_pairs([merge], [("feed:events:L1", "e1", events), ("feed:ref", "e2", ref + [{"code": ""}])])[0].unpaired   # 공백끼리 짝이 된다
-    plain = join_pairs([merge], [("feed:events:L1", "e1", [{"ws_code": "ZZ9"}]), ("feed:ref", "e2", ref)])[0]
-    assert plain.fact.endswith("1행 중 키 공백 0 · feed:ref.code에 있는 값 0행 · 없는 값 1행(예: 'ZZ9')")                    # 이름 그대로면 꼬리 없음
-    # 상대 키를 가진 **다른** 입력이 없거나, 키를 입력 필드로 만든 자리가 없거나, 입력에 그 필드가 없으면 세지 않는다 — 그때는 `join_unmatched`의 주가 말한다
-    assert join_pairs([merge], [inputs[0]]) == [] and join_pairs([merge], [("both", "e1", events + ref)]) == []
-    assert join_pairs([merge.model_copy(update={"sources": []})], inputs) == []
-    assert join_pairs([merge], [("x", "e1", [{"id": 1}]), ("feed:ref", "e2", ref)]) == []
-    many = join_pairs([merge], [("e", "e1", [{"ws_code": f"Z{i}"} for i in range(5)]), ("feed:ref", "e2", ref)])[0]
+    plain = join_pairs([merge], [("feed:events:L1", "e1", [{"ws_code": "ZZ9"}], E), ("feed:ref", "e2", ref, R)])[0]
+    assert plain.fact.endswith("1행 중 키 공백 0 · feed:ref.code에 있는 값 0행 · 없는 값 1행(예: 'ZZ9')")                    # 공백이 없으면 공백 꼬리도 없다
+    many = join_pairs([merge], [("e", "e1", [{"ws_code": f"Z{i}"} for i in range(5)], E), ("feed:ref", "e2", ref, R)])[0]
     assert "없는 값 5행(예: 'Z0', 'Z1', 'Z2', …)" in many.fact                                                                    # 예시는 셋까지
-    # 상대 키도 입력 필드로 만들었으면 그 필드에서 읽는다
-    both = merge.model_copy(update={"sources": [("wg", "ws_code", "m.py", 14), ("code", "codeNo", "m.py", 12)], "rename": []})
-    [two, _] = join_pairs([both], [("e", "e1", [{"ws_code": "A1"}]), ("r", "e2", [{"codeNo": "A1"}])])
+    # 상대 키도 입력 필드로 만들었으면 그 프레임의 출처에서 그 필드로 읽는다
+    two_src = merge.model_copy(update={"sources": [("wg", "ws_code", "m.py", 14), ("code", "codeNo", "m.py", 12)], "rename": [],
+                                       "source_from": {"wg": [E], "code": [R]}})
+    [two, _] = join_pairs([two_src], [("e", "e1", [{"ws_code": "A1"}], E), ("r", "e2", [{"codeNo": "A1"}], R)])
     assert "r.code에 있는 값 1행(예: 'A1')" in two.fact
+
+
+def test_join_pairs는_이름만_같은_필드를_가진_다른_입력을_세지_않고_못_정한_까닭을_남긴다():
+    """재생 판 #45 1·3: c-8 L54의 원천 키를 같은 이름 필드를 가진 달력 키에서 셌고 L184의 상대를 기준표로 적었다. 출처와 맞는 입력이 없거나 키 필드가 없거나 여럿이면
+    세지 않는다 — `fact`는 비고 `why`에 쪽과 까닭. 입력 쪽 출처가 메시지인데 안 읽었으면 `lacking`(표본이면 셀 수 있다)."""
+    from src.application.walk import join_pairs
+    from src.domain.case import MergeHit
+
+    m = MergeHit(path="m.py", line=54, text="", left=["code"], right=["lk"], how="left", sources=[("lk", "lc", "m.py", 154)],
+                 source_from={"lk": ["param:handle.records"]}, left_from=["rediskey:ref"], right_from=["param:handle.records"])
+    cal = ("cal:days", "e1", [{"lc": "A1", "code": "C1"}] * 4, "rediskey:cal:days")                   # 같은 이름 필드를 가진 다른 입력
+    ref = ("ref", "e2", [{"code": "A1"}, {"code": "A2"}], "rediskey:ref")
+    msg = ("src.t[0]@7", "e3", [{"lc": "A1"}, {"lc": "A9"}], "topic:src.t")
+    [got] = join_pairs([m], [cal, ref, msg])
+    assert got.fact.startswith("m.py:L54(left) 키 lk ← 입력 필드 lc(m.py:L154): src.t[0]@7 2행 중 키 공백 0 · ref.code에 있는 값 1행(예: 'A1')")
+    [miss] = join_pairs([m], [cal, ref])
+    assert (miss.fact, miss.unpaired, miss.lacking) == ("", False, True)
+    assert miss.why == "입력 쪽 — 그 프레임은 클래스가 받는 값(handle.records)에서 오는데 이 걷기가 그 입력을 안 읽었다"
+    assert join_pairs([m], [cal, msg])[0].why == "상대 쪽 — 그 프레임은 ref에서 오는데 이 걷기가 그 입력을 안 읽었다"
+    two = ("src.u[0]@1", "e4", [{"lc": "A2"}], "topic:src.u")
+    assert join_pairs([m], [ref, msg, two])[0].why == "입력 쪽 — 출처와 맞고 키 필드를 가진 입력이 여럿이다(src.t[0]@7, src.u[0]@1)"
+    assert join_pairs([m], [ref, ("src.t[0]@7", "e3", [{"id": 1}], "topic:src.t")])[0].why == "입력 쪽 — src.t[0]@7에 키 필드 lc가 없다"
+    assert join_pairs([m.model_copy(update={"source_from": {}})], [cal, ref, msg])[0].why == "입력 쪽 — 코드에서 그 프레임이 어디서 오는지 못 따라갔다"
+    both = ("src.t[0]@7", "e3", [{"lc": "A1", "code": "A1"}], "topic:src.t")
+    assert join_pairs([m.model_copy(update={"left_from": ["topic:src.t"]})], [ref, both])[0].why == "두 쪽이 같은 입력 src.t[0]@7이다"
+
+
+def test_join_pairs의_공백_짝은_코드가_병합_전에_NA로_바꾸는_값을_따른다():
+    """재생 판 #45 4: pandas 병합은 null 키끼리만 짝을 짓고 빈 문자열·공백 문자열은 값이다. c-8 원천의 공백 3,077행은 코드의 빈 값 바꾸기(`replace("", NA)`)에 안 걸리는
+    값이라 상대의 없음 값과 짝이 될 수 없는데, 공백끼리 짝이라고 보아 짝 0을 놓쳤다. 쪽마다 그 피연산자의 길에서 만난 NA 바꾸기(열 한정이면 그 키·입력 필드만)를 적용한 값의
+    같음으로 센다."""
+    from src.application.walk import join_pairs
+    from src.domain.case import MergeHit
+
+    m = MergeHit(path="m.py", line=60, text="", left=["wg"], right=["wgc"], how="outer", chained=("fillna", "-"), sources=[("wg", "wg_code", "m.py", 154)],
+                 source_from={"wg": ["topic:src.t"]}, left_from=["topic:src.t"], right_from=["rediskey:ref"],
+                 nulls=[("left", "", "value", "", "m.py:L11")])
+    ref = ("ref", "e2", [{"wgc": "G1"}, {"wgc": None}], "rediskey:ref")
+    spaces = ("src.t[0]@7", "e3", [{"wg_code": " "}] * 3 + [{"wg_code": "L9"}], "topic:src.t")
+    [got] = join_pairs([m], [spaces, ref])
+    assert got.unpaired and "키 공백 3(NA 0행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 m.py:L11) · ref.wgc에 있는 값 0행 · 없는 값 1행(예: 'L9')" in got.fact
+    empty = ("src.t[0]@7", "e3", [{"wg_code": ""}] * 3 + [{"wg_code": "L9"}], "topic:src.t")
+    caught = join_pairs([m], [empty, ref])[0]
+    assert not caught.unpaired and "키 공백 3(NA 3행 · 상대와 짝 3행 — 병합 전 NA 바꾸기 m.py:L11)" in caught.fact      # 바꾸기에 걸리면 상대 None과 짝
+    bare = m.model_copy(update={"nulls": []})
+    assert join_pairs([bare], [empty, ref])[0].unpaired                                                                  # 바꾸기가 없으면 빈 문자열은 값
+    assert not join_pairs([bare], [empty, ("ref", "e2", [{"wgc": ""}], "rediskey:ref")])[0].unpaired                     # 빈 문자열끼리는 같은 값이다
+    other_col = m.model_copy(update={"nulls": [("left", "line_cd", "value", "", "m.py:L12"), ("right", "", "value", "", "m.py:L13")]})
+    assert join_pairs([other_col], [empty, ref])[0].unpaired                                                             # 다른 열·다른 쪽의 바꾸기는 안 건다
+    regex = m.model_copy(update={"nulls": [("left", "wg_code", "regex", "^\\s*$", "m.py:L11")]})
+    assert not join_pairs([regex], [spaces, ref])[0].unpaired                                                            # 정규식은 그 키의 입력 필드 열 한정
 
 
 async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다():
@@ -1963,7 +2034,7 @@ async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_�
                 ("redis.get", "src:L1"): {"type": "string", "value": json.dumps(events)},
                 ("redis.get", "ref"): {"type": "string", "value": json.dumps({"codes": [{"code": "B1"}, {"code": "B2"}]})}}
     merge = MergeHit(path="w1.py", line=5, text="a.merge(b, left_on='code', right_on='ws', how='outer').fillna('-')", left=["code"], right=["ws"],
-                     how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
+                     how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)], source_from={"ws": ["rediskey:src:{line}"]}, left_from=["rediskey:ref"], right_from=["rediskey:src:{line}"])
     both = (("lvl", "x"), ("wg", "-"))
 
     async def walked(merges, events):
@@ -1976,7 +2047,8 @@ async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_�
 
     mostly_blank = [{"id": i, "wsCode": ""} for i in range(3)] + [{"id": 3, "wsCode": "ZZ9"}]
     walk, runner = await walked([merge], mostly_blank)
-    base = "w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): src:L1 4행 중 키 공백 3 · ref.code에 있는 값 0행 · 없는 값 1행(예: 'ZZ9')"
+    base = ("w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): src:L1 4행 중 키 공백 3(NA 0행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 없음) · ref.code에 있는 값 0행 · "
+            "없는 값 1행(예: 'ZZ9')")
     tail = f"병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: {base}"
     assert walk.stopped == f"입력이 다 정상 — W1 · {tail} (단일값이 든 비교식 proc/job.py:L50)"
     assert walk.unpaired == tail and walk.fill == "" and f"W1: 병합 짝 {base}" in walk.facts
@@ -1986,7 +2058,8 @@ async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_�
     # 채움값이 이어 온 값과 다르거나 짝이 하나라도 있으면 멈춤은 전처럼 — 짝 사실 줄만
     for merges, events, fact in (([merge.model_copy(update={"chained": ("fillna", "?")})], mostly_blank, f"W1: 병합 짝 {base}"),
                                  ([merge], mostly_blank + [{"id": 4, "wsCode": "B1"}], "W1: 병합 짝 w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): src:L1 5행 중 "
-                                                                                       "키 공백 3 · ref.code에 있는 값 1행(예: 'B1') · 없는 값 1행(예: 'ZZ9')")):
+                                                                                       "키 공백 3(NA 0행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 없음) · ref.code에 있는 값 1행(예: 'B1') · "
+                                                                                       "없는 값 1행(예: 'ZZ9')")):
         other, _ = await walked(merges, events)
         assert other.stopped == "입력이 다 정상 — W1 (단일값이 든 비교식 proc/job.py:L50)" and other.unpaired == "" and fact in other.facts
     # 입력 필드가 모든 행에 같은 값이면 ⑱의 채움 사실이 먼저다
@@ -1995,14 +2068,18 @@ async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_�
 
 
 def test_표본이_필요한_병합은_읽은_입력에_키의_입력_필드가_없고_상대_키는_있을_때뿐이다():
+    """R3-5z ㉞ → ㊱: 입력 쪽 프레임이 클래스가 받는 값(메시지)에서 오는데 읽은 입력이 그것을 못 대면(안 읽음·키 필드 없음) 그 토픽 끝 표본으로 셀 수 있다. 상대 쪽을
+    못 정하거나 입력 쪽 출처가 메시지가 아니면(다른 자원을 안 읽음) 표본으로도 못 센다."""
     from src.application.walk import _lacks_source
     from src.domain.case import MergeHit
 
-    merge = MergeHit(path="w1.py", line=5, text="", left=["code"], right=["ws"], how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
-    ref = ("ref", "e2", [{"code": "B1"}])
-    assert _lacks_source(merge, [ref]) and _lacks_source(merge, [ref, ("x", "e3", [{"id": 1}])])
-    assert not _lacks_source(merge, [ref, ("src", "e1", [{"wsCode": ""}])])                                     # 읽은 입력으로 센다
-    assert not _lacks_source(merge, [("src", "e1", [{"id": 1}])])                                                # 상대 키가 없으면 표본도 못 센다
+    merge = MergeHit(path="w1.py", line=5, text="", left=["code"], right=["ws"], how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)],
+                     source_from={"ws": ["param:handle.rows"]}, left_from=["rediskey:ref"], right_from=["param:handle.rows"])
+    ref = ("ref", "e2", [{"code": "B1"}], "rediskey:ref")
+    assert _lacks_source(merge, [ref]) and _lacks_source(merge, [ref, ("t[0]@1", "e3", [{"id": 1}], "topic:t")])     # 안 읽음 · 키 필드 없음
+    assert not _lacks_source(merge, [ref, ("t[0]@1", "e1", [{"wsCode": ""}], "topic:t")])                            # 읽은 입력으로 센다
+    assert not _lacks_source(merge, [("x", "e3", [{"code": "B1"}], "rediskey:x")])                                     # 상대 쪽을 못 정하면 표본도 못 센다
+    assert not _lacks_source(merge.model_copy(update={"source_from": {"ws": ["rediskey:src"]}}), [ref])                  # 메시지가 아니다
     assert not _lacks_source(merge.model_copy(update={"sources": []}), [ref])
 
 
@@ -2024,7 +2101,8 @@ async def test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그
         if tail:
             out[("kafka.tail", "t.src")] = {"topic": "t.src", "messages": messages}
         return out
-    merge = MergeHit(path="w1.py", line=5, text="", left=["code"], right=["ws"], how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
+    merge = MergeHit(path="w1.py", line=5, text="", left=["code"], right=["ws"], how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)],
+                     source_from={"ws": ["param:handle.rows"]}, left_from=["rediskey:ref"], right_from=["param:handle.rows"])
     lookup = _Lookup({("W0", (("lvl", "x"), ("wg", "-"))): FilterScan(hits=[HIT], checked=["wg", "lvl"], files=["w0.py", "proc/job.py"]),
                       ("W1", (("wg", "-"),)): FilterScan(files=["w1.py"], merges=[merge])})
 
@@ -2035,8 +2113,8 @@ async def test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그
         return out["walk"], out["plan_tasks"], runner
 
     walk, tasks, runner = await walked(20)
-    base = ("w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): t.src 끝 표본 4건(키 필드가 든 행만) 3행 중 키 공백 2 · ref.code에 있는 값 0행 · 없는 값 1행"
-            "(예: 'ZZ9')")
+    base = ("w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): t.src 끝 표본 4건(키 필드가 든 행만) 3행 중 키 공백 2(NA 0행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 "
+            "없음) · ref.code에 있는 값 0행 · 없는 값 1행(예: 'ZZ9')")
     assert f"W1: 병합 짝 {base}" in walk.facts
     assert walk.unpaired == f"병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: {base}" and walk.stopped.startswith(f"입력이 다 정상 — W1 · {walk.unpaired}")
     [tail] = [t for t in tasks if t.action == "kafka.tail"]
@@ -2045,6 +2123,10 @@ async def test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그
     plain, plain_tasks, _ = await walked(0)
     assert plain.reads == walk.reads and plain.hops == walk.hops and plain.rungs == walk.rungs                                   # 표본은 읽기 수·홉·칸을 안 바꾼다
     assert not any(t.action == "kafka.tail" for t in plain_tasks) and plain.unpaired == "" and not any("병합 짝" in f for f in plain.facts)
+    # 표본이 센 키는 못 정했다는 주가 없고, 표본이 없으면 그 주가 남는다(R3-5z ㊱)
+    undecided = ("W1: 병합식 w1.py:L5 키 ws의 입력을 못 정했다(입력 쪽 — 그 프레임은 클래스가 받는 값(handle.rows)에서 오는데 이 걷기가 그 입력을 안 읽었다)"
+                 " — 겹침을 못 센다")
+    assert undecided in plain.notes and not any("입력을 못 정했다" in n for n in walk.notes)
     failed, _, _ = await walked(20, tail=False)
     assert "W1: 병합 짝 표본 t.src를 못 읽었다 — 대본 없음" in failed.facts and failed.unpaired == ""
     messages[:] = [m["value"] for m in messages]                                                    # 스텁(재생)의 tail은 값 그대로 준다 — 같은 셈
@@ -2117,3 +2199,71 @@ async def test_쓰기_구간에_그_키가_없으면_쓰기_경로는_읽기_구
     walk = (await run_walk(_state(), runner=_Reads(table(both)), message_keys=message_keys, **kw))["walk"]
     assert walk.hops[1].write_path == f"→ t.cmd(코드의 쓰기 줄 x.py:L6) → {tail}"
     assert asked == [("t.alarm", ("x.py:L7",)), ("t.cmd", ("x.py:L7",))]                                  # 쓰기 구간에 있으면 그 자리만
+
+
+# ── R3-5z ㊱ — c-8 모양 걷기(재생 판 #45 7) ──
+
+async def test_c8_모양의_걷기는_L54_L184_키의_입력을_원천_메시지로_L184_상대를_달력_키로_세고_짝_0_꼬리는_원천_공백_키에_붙는다():
+    """재생 판 #45 7: 녹화는 사내에 있어 c-8 모양을 옮긴 고정물로 — 실제 병합식 조회(실제 인덱스로 피연산자 출처를 거슬러 간다)와 걷기. 원천 메시지 3,200행 중
+    작업조 키 필드가 공백 3,077행(병합 전 바꾸기는 빈 문자열만 NA로 — 공백 문자열은 안 걸린다), 달력 키 789행에도 원천과 같은 이름의 라인 필드가 있다. L54·L184 키의 입력은
+    원천 메시지, L184 상대는 달력 키, 짝 0 꼬리는 원천 공백 키(L60)에 붙는다. 홉·다음 칸·읽기 수는 병합식 없이 돈 걷기와 같다."""
+    from src.domain.envelope import ProbeResult
+    from src.infrastructure.deployed_code import DeployedCode
+    from src.knowledge import index as ix
+    from src.knowledge.flow import Name
+    from src.knowledge.schema import Deployment, Service, Topology
+    from tests.support import LM, line_merge_source
+
+    files = {"wk/__init__.py": "", LM: line_merge_source()}
+
+    class Reader:
+        async def snapshot(self, repo, commit):
+            return ProbeResult.succeeded(dict(files), source="s", clock=lambda: T0)
+
+    class Src:
+        async def files(self):
+            return sorted(files)
+
+        async def read(self, path):
+            return files.get(path)
+
+    code = DeployedCode(Reader(), Topology(services={"proc": Service(repo="dt-proc", role="가공한다")}), Deployment(), gbm="mx", fct="gumi", clock=lambda: T0)
+    code.attach_index(await ix.build_index({"dt-proc": Src()}, names=[Name("rediskey", "ref:master", "redis_key.master"),
+                                                                       Name("rediskey", "cal:days", "redis_key.calendar")], commits={"dt-proc": "c2"}))
+    out_rows = [{"code": f"A{i}", "wg": "-", "lvl": "x"} for i in range(3)]
+    source = {"rows": [{"line_cd": f"A{i % 9}", "wg_code": " " if i < 3077 else "L9"} for i in range(3200)]}
+    master = [{"code": f"A{i}", "wg_code": None if i % 4 == 0 else f"G{i}", "wg_name": f"n{i}"} for i in range(9)]
+    calendar = [{"code": f"A{i % 9}" if i % 7 else "", "line_cd": f"A{(i + 3) % 9}", "day": i} for i in range(789)]
+    pointer = {"topic": "src.t", "partition": 0, "offset": 7}
+    table = {("code.resources", "W0"): _res("W0", [("in:{line}", "rediskey")]),
+             ("redis.get", "in:L1"): {"type": "string", "value": json.dumps({"record": out_rows, "metadata": {"event_type": "LineMerger", "source": pointer}})},
+             ("code.resources", "LineMerger"): _res("LineMerger", [("cal:days", "rediskey"), ("ref:master", "rediskey")]),
+             ("redis.get", "cal:days"): {"type": "string", "value": json.dumps(calendar)},
+             ("redis.get", "ref:master"): {"type": "string", "value": json.dumps(master)},
+             ("kafka.message_at", "src.t"): {**pointer, "begin": 0, "end": 9, "found": True, "bytes": 30,
+                                              "message": {"partition": 0, "offset": 7, "timestamp": None, "key": None, "value": source}}}
+    w0 = _Lookup({("W0", (("lvl", "x"), ("wg", "-"))): FilterScan(hits=[HIT], checked=["wg", "lvl"], files=["w0.py", "proc/job.py"])})
+
+    async def walked(with_merges: bool):
+        async def lookup(name, *, fields, **params):
+            if name != "LineMerger":
+                return await w0(name, fields=fields, **params)
+            scan = await code.filter_lines(name, fields=fields)
+            return scan if with_merges else scan.model_copy(update={"merges": []})
+        runner = _Reads(table)
+        walk = (await run_walk(_state(), runner=runner, classes=frozenset({"W0", "LineMerger"}), class_services={"W0": ("a",), "LineMerger": ("a",)},
+                               lookup=lookup, clock=lambda: T0))["walk"]
+        return walk, runner
+
+    walk, runner = await walked(True)
+    l54 = (f"{LM}:L54(left) 키 line_key ← 입력 필드 line_cd({LM}:L154): src.t[0]@7 3200행 중 키 공백 0 · ref:master.code에 있는 값 3200행(예: 'A0', 'A1', 'A2', …)"
+           " · 없는 값 0행")
+    l184 = (f"{LM}:L184(inner) 키 line_key ← 입력 필드 line_cd({LM}:L154): src.t[0]@7 3200행 중 키 공백 0 · cal:days.code에 있는 값 3200행(예: 'A0', 'A1', 'A2', …)"
+            " · 없는 값 0행")
+    l60 = (f"{LM}:L60(outer) 키 wg ← 입력 필드 wg_code({LM}:L154): src.t[0]@7 3200행 중 키 공백 3077(NA 0행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 {LM}:L11) · "
+           "ref:master.wg_code에 있는 값 0행 · 없는 값 123행(예: 'L9')")
+    assert [f for f in walk.facts if "병합 짝" in f] == [f"LineMerger: 병합 짝 {x}" for x in (l54, l60, l184)]
+    assert walk.unpaired == f"병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: {l60}" and walk.unpaired in walk.stopped
+    assert walk.stopped.startswith("입력이 다 정상 — LineMerger · ") and not any("입력을 못 정했다" in n for n in walk.notes)
+    plain, plain_runner = await walked(False)
+    assert walk.hops == plain.hops and walk.rungs == plain.rungs and walk.reads == plain.reads and runner.ran == plain_runner.ran

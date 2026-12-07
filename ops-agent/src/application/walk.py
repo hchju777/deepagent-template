@@ -101,40 +101,103 @@ def _shown_keys(keys: set) -> str:
     return "{" + ", ".join(repr(k[0] if len(k) == 1 else k) for k in shown) + (", …" if len(keys) > 3 else "") + "}"
 
 
-def _keyed(inputs, fields) -> list[tuple[str, str, set]]:
-    """그 필드를 전부 가진 행이 있는 입력들 — (라벨, 증거, 그 필드 값(묶음)의 집합)."""
-    found = []
-    for label, ev, rows, *_ in inputs:
-        with_fields = [r for r in rows if isinstance(r, dict) and all(f in r for f in fields)]
-        if with_fields:
-            found.append((label, ev, {tuple(_hashable(r.get(f)) for f in fields) for r in with_fields}))
-    return found
+# ── R3-5z ㊱ — 병합의 두 쪽 입력은 코드가 거슬러 간 출처로 고른다(재생 판 #45: 키 필드 이름을 가진 첫 읽은 입력을 골라 같은 이름 필드를 가진 다른 입력을 셌고,
+# 상대도 상대 키 이름을 가진 다른 첫 입력이라 병합 호출의 다른 피연산자가 아니었다) ──
+# 읽은 입력의 출처 표지는 `<종류>:<선언 이름>`(redis·mongo), 메시지·표본은 `topic:<토픽>`. 병합식 조회의 출처(R3-5z ㉟)와 같은 표지면 맞고, "클래스가 받는 값"(`param:`)은
+# 그 클래스의 메시지 입력과 맞는다. 맞는 입력 중 키 필드를 가진 것이 꼭 하나일 때만 그 쪽 입력이다 — 이름만 같은 다른 입력은 후보가 아니다.
+_NA = ("<NA>",)                                                                           # 병합 키의 null — pandas 병합은 null 키끼리 짝을 짓는다
+
+
+def _origin_matches(origins, token: str) -> bool:
+    return token in origins or (token.startswith("topic:") and any(o.startswith("param:") for o in origins))
+
+
+def _shown_origins(origins) -> str:
+    return ", ".join(f"클래스가 받는 값({o[len('param:'):]})" if o.startswith("param:") else o.split(":", 1)[-1] for o in origins)
+
+
+def _field_key(rows: list, name: str, m) -> tuple[str, str] | None:
+    """행에서 그 필드를 찾는 이름과 이름 변환 꼬리 — 그대로, 없으면 ⑳의 컬럼 이름 변환을 거친 이름. 없으면 None."""
+    if any(isinstance(r, dict) and name in r for r in rows):
+        return name, ""
+    if m.rename:
+        key = next((k for k in dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r) if renamed_by(m.rename, k) == name), None)
+        if key is not None:
+            return key, f" — 입력 필드 {key}가 {m.rename_at} 뒤 {name}"
+    return None
+
+
+class _Side(NamedTuple):
+    entry: Any                 # 고른 읽은 입력 `(라벨, 증거, 행들, …, 출처 표지)` — 못 정했으면 None
+    keys: tuple = ()           # 그 입력 행에서 키 필드를 찾는 이름들
+    renamed: str = ""          # 이름 변환 꼬리(⑳)
+    why: str = ""              # 못 정한 까닭
+    lacking: bool = False      # 출처는 아는데 읽은 입력이 그것을 못 댄다(안 읽음·키 필드 없음) — 표본이면 셀 수 있다(R3-5z ㉞)
+
+
+def _side(origins, inputs, fields, m) -> _Side:
+    """출처와 맞는 읽은 입력 중 키 필드(전부)를 가진 꼭 하나(R3-5z ㊱). 못 정하면 그 까닭."""
+    if not origins:
+        return _Side(None, why="코드에서 그 프레임이 어디서 오는지 못 따라갔다")
+    matched = [e for e in inputs if _origin_matches(origins, e[-1])]
+    if not matched:
+        return _Side(None, why=f"그 프레임은 {_shown_origins(origins)}에서 오는데 이 걷기가 그 입력을 안 읽었다", lacking=True)
+    having = []
+    for e in matched:
+        found = [_field_key(e[2], f, m) for f in fields]
+        if e[2] and all(found):
+            having.append(_Side(e, tuple(k for k, _ in found), "".join(t for _, t in found)))
+    if not having:
+        empty = all(not e[2] for e in matched)
+        return _Side(None, why=f"{', '.join(e[0] for e in matched)}에 " + ("행이 없다" if empty else f"키 필드 {'+'.join(fields)}가 없다"), lacking=not empty)
+    if len(having) > 1:
+        return _Side(None, why=f"출처와 맞고 키 필드를 가진 입력이 여럿이다({', '.join(s.entry[0] for s in having)})")
+    return having[0]
+
+
+def _merge_value(value: Any, rules) -> Any:
+    """병합이 보는 키 값 — null(없음·NaN)과 코드가 병합 전에 NA로 바꾸는 값은 `_NA`, 그 밖은 값 그대로. 빈 문자열·공백 문자열은 값이다."""
+    if value is None or (isinstance(value, float) and value != value):
+        return _NA
+    if isinstance(value, str):
+        for kind, lit in rules:
+            try:
+                if (value == lit) if kind == "value" else re.search(lit, value):
+                    return _NA
+            except re.error:
+                continue
+    return _hashable(value)
+
+
+def _null_rules(m, side: str, names) -> tuple[list[tuple[str, str]], list[str]]:
+    """그 쪽 피연산자의 길에서 만난 NA 바꾸기 중 그 키에 걸리는 것(열 한정이 없거나 그 키·입력 필드 이름) — `([(종류, 리터럴)], [자리])`."""
+    picked = [(kind, lit, place) for s, col, kind, lit, place in m.nulls if s == side and (not col or col in names)]
+    return [(k, lit) for k, lit, _ in picked], list(dict.fromkeys(place for _, _, place in picked))
 
 
 def join_unmatched(merges, inputs) -> list[tuple[Any, str]]:
-    """겹침을 못 센 병합식과 그 까닭(R3-5h ①·R3-5i ①) — 키 필드를 가진 입력 행이 한쪽에 없거나(`… 입력 행이 <왼쪽·오른쪽·양쪽>에 없다`), 양쪽 키 필드를
-    가진 행이 한 입력에만 있어 짝이 안 나오거나(`… 행이 한 입력 <라벨>에만 있다(<쪽> 값 전부 None)`). 측정 #19 P0-a: 작업자 배지는 오른쪽 키 필드를 왼쪽
-    입력의 전 행이 None으로 가진다 — 진짜 오른쪽은 열 이름이 변환을 거친 메시지라 AST 사실로는 못 잇는다(사람 결정 10-21: 이름 규칙 없이 여기까지)."""
+    """겹침을 못 센 병합식과 그 까닭(R3-5h ①·R3-5i ① → R3-5z ㊱). 두 쪽 입력은 코드가 거슬러 간 출처로 고른다 — 한쪽이라도 못 정하면
+    `키 필드(…)의 입력을 못 정했다: <쪽> — <까닭>`, 두 쪽이 같은 입력이면 `키 필드(…)를 가진 행이 한 입력 <라벨>에만 있다(<쪽> 값 전부 None)`. 두 쪽이 다른 입력이면 여기
+    말고 `join_check`가 센다. `inputs`는 `(라벨, 증거, 행들, …, 출처 표지)`."""
     out = []
     for m in merges:
         fields = f"키 필드({'+'.join(m.left)} ↔ {'+'.join(m.right)})"
-        lefts, rights = _keyed(inputs, m.left), _keyed(inputs, m.right)
-        if not lefts or not rights:
-            side = "양쪽" if not lefts and not rights else "왼쪽" if not lefts else "오른쪽"
-            out.append((m, f"{fields}를 가진 입력 행이 {side}에 없다"))
+        a, b = _side(m.left_from, inputs, m.left, m), _side(m.right_from, inputs, m.right, m)
+        if a.entry is None or b.entry is None:
+            parts = [f"{side} — {s.why}" for side, s in (("왼쪽", a), ("오른쪽", b)) if s.entry is None]
+            out.append((m, f"{fields}의 입력을 못 정했다: {' · '.join(parts)}"))
             continue
-        if any(a_ev != b_ev for _, a_ev, _ in lefts for _, b_ev, _ in rights):
+        if a.entry[1] != b.entry[1]:
             continue
-        # 양쪽 키 필드를 가진 행이 한 입력에만 있다 — 짝이 안 나온다. 그 입력에서 한쪽 키 값이 전부 None이면 그 사실도 — **필드별로**(측정 #20: 오른쪽
-        # 3필드 중 하나만 전 행 None이라 튜플 전체 기준으론 안 달렸다. 열은 있으나 비어 있다).
-        label = lefts[0][0]
+        # 두 쪽이 한 입력이다 — 짝이 안 나온다. 그 입력에서 한쪽 키 값이 전부 None이면 그 사실도 — **필드별로**(측정 #20: 오른쪽 3필드 중 하나만 전 행 None).
+        rows = [r for r in a.entry[2] if isinstance(r, dict)]
         blank = []
-        for side, found, side_fields in (("왼쪽", lefts, m.left), ("오른쪽", rights, m.right)):
-            empty = [f for i, f in enumerate(side_fields) if all(keys[i] is None for _, _, key_set in found for keys in key_set)]
+        for side, keys, names in (("왼쪽", a.keys, m.left), ("오른쪽", b.keys, m.right)):
+            empty = [n for k, n in zip(keys, names) if rows and all(r.get(k) is None for r in rows)]
             if empty:
                 blank.append(f"{side} {'+'.join(empty)}")
         tail = f"({'·'.join(blank)} 값 전부 None)" if blank else ""
-        out.append((m, f"{fields}를 가진 행이 한 입력 {label}에만 있다{tail}"))
+        out.append((m, f"{fields}를 가진 행이 한 입력 {a.entry[0]}에만 있다{tail}"))
     return out
 
 
@@ -157,9 +220,9 @@ def fill_fields(merge, left_rows: list, right_rows: list) -> tuple[dict[str, str
 
 def fill_source(merges, watch: tuple[str, str] | None, inputs) -> str:
     """병합 뒤 채움값이 이어 온 나쁜 단일값과 같으면 그 병합 키 ← 입력 필드 사실(R3-5z ⑱ — 측정 #34 4: 작업자 걷기가 처리기에서 `입력이 다 정상`으로 멈췄는데 나쁜 값은
-    그 클래스의 outer 병합 바로 뒤 `fillna("<v>")`와 같았고, 그 병합 키는 입력 필드로 만들며 입력에서 그 필드가 전부 공백이었다). 입력에서 그 필드가 모든 행에
-    있고 값이 하나일 때만 — `병합 뒤 <호출>(<v>)가 이어 온 단일값 <f>=<v>와 같다(<병합 자리>) · 병합 키 <열> ← 입력 필드 <필드>(<자리>): <입력> n행 전부 <값>`. 아니면
-    빈 문자열. `inputs`는 `(라벨, 증거, 행들)`."""
+    그 클래스의 outer 병합 바로 뒤 `fillna("<v>")`와 같았고, 그 병합 키는 입력 필드로 만들며 입력에서 그 필드가 전부 공백이었다). 입력은 그 필드를 읽는 프레임의 출처로
+    고른 것(R3-5z ㊱)이고, 그 필드가 모든 행에 있고 값이 하나일 때만 — `병합 뒤 <호출>(<v>)가 이어 온 단일값 <f>=<v>와 같다(<병합 자리>) · 병합 키 <열> ← 입력 필드
+    <필드>(<자리>): <입력> n행 전부 <값>`. 아니면 빈 문자열. `inputs`는 `(라벨, 증거, 행들, …, 출처 표지)`."""
     if watch is None:
         return ""
     field, value = watch
@@ -167,42 +230,24 @@ def fill_source(merges, watch: tuple[str, str] | None, inputs) -> str:
         if not m.chained or m.chained[1] != value:
             continue
         for col, src, path, line in m.sources:
-            for label, _, rows in inputs:
-                # 입력 행에 그 이름이 없으면 같은 범위의 컬럼 이름 변환을 거친 이름으로 찾는다(R3-5z ⑳ — 측정 #35 후속 1: camel 원천 필드를 snake로 바꾼 뒤 읽는다).
-                key, renamed = src, ""
-                if rows and not any(isinstance(r, dict) and src in r for r in rows) and m.rename:
-                    key = next((k for k in dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r) if renamed_by(m.rename, k) == src), src)
-                    renamed = f" — 입력 필드 {key}가 {m.rename_at} 뒤 {src}" if key != src else ""
-                vals = [r[key] for r in rows if isinstance(r, dict) and key in r]
-                if rows and len(vals) == len(rows) and len({json.dumps(v, sort_keys=True, default=str) for v in vals}) == 1:
-                    return (f"병합 뒤 {m.chained[0]}({value!r})가 이어 온 단일값 {field}={value!r}와 같다({m.path}:L{m.line}) · "
-                            f"병합 키 {col} ← 입력 필드 {src}({path}:L{line}): {label} {len(rows)}행 전부 {vals[0]!r}{renamed}")
+            mine = _side(m.source_from.get(col, []), inputs, [src], m)
+            if mine.entry is None:
+                continue
+            label, rows, key = mine.entry[0], mine.entry[2], mine.keys[0]
+            vals = [r[key] for r in rows if isinstance(r, dict) and key in r]
+            if rows and len(vals) == len(rows) and len({json.dumps(v, sort_keys=True, default=str) for v in vals}) == 1:
+                return (f"병합 뒤 {m.chained[0]}({value!r})가 이어 온 단일값 {field}={value!r}와 같다({m.path}:L{m.line}) · "
+                        f"병합 키 {col} ← 입력 필드 {src}({path}:L{line}): {label} {len(rows)}행 전부 {vals[0]!r}{mine.renamed}")
     return ""
-
-
-def _key_values(m, col: str, inputs, *, skip: str = "") -> tuple[str, str, list, str, str] | None:
-    """병합 키 열 하나의 값을 대는 입력 — (라벨, 증거, 행마다 값, 키를 만든 입력 필드 토막, 이름 변환 꼬리). 그 열이 `sources`로 입력 필드에 이어지면 그 필드(입력 행에
-    없으면 `rename`을 거친 이름 — ⑳)에서, 아니면 열 이름 그대로. 그 필드가 없는 행은 None(`df.get`이 비운다). `skip` 증거의 입력은 안 본다 — 상대 쪽은 다른 입력이다."""
-    src = next(((s, p, l) for c, s, p, l in m.sources if c == col), None)
-    name = src[0] if src else col
-    for label, ev, rows, *_ in inputs:
-        if ev == skip or not rows:
-            continue
-        key, renamed = name, ""
-        if not any(isinstance(r, dict) and name in r for r in rows) and m.rename:
-            key = next((k for k in dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r) if renamed_by(m.rename, k) == name), name)
-            renamed = f" — 입력 필드 {key}가 {m.rename_at} 뒤 {name}" if key != name else ""
-        if any(isinstance(r, dict) and key in r for r in rows):
-            where = f" ← 입력 필드 {src[0]}({src[1]}:L{src[2]})" if src else ""
-            return label, ev, [r.get(key) if isinstance(r, dict) else None for r in rows], where, renamed
-    return None
 
 
 class Pairs(NamedTuple):
     merge: Any
     col: str
-    fact: str          # `<자리>(<how>) 키 <열> ← 입력 필드 <필드>(<자리>): <입력> n행 중 키 공백 a · <상대>.<키>에 있는 값 b행(예) · 없는 값 c행(예)`
-    unpaired: bool     # 짝 0 — 있는 값 0이고 공백 행이 상대 공백과 짝이 될 수 없다
+    fact: str          # `<자리>(<how>) 키 <열> ← 입력 필드 <필드>(<자리>): <입력> n행 중 키 공백 a(NA x행 · 상대와 짝 y행 — <NA 바꾸기>) · <상대>.<키>에 있는 값 b행(예) · 없는 값 c행(예)`
+    unpaired: bool     # 짝 0 — 있는 값 0이고 공백 행도 상대와 짝이 안 된다
+    why: str = ""      # 못 셌다 — 두 쪽 입력 중 못 정한 쪽과 그 까닭(그때 `fact`는 빈 문자열)
+    lacking: bool = False  # 입력 쪽 출처는 아는데 읽은 입력이 못 댄다 — 표본이면 셀 수 있다(R3-5z ㉞)
 
 
 def _examples(values: list) -> str:
@@ -210,39 +255,65 @@ def _examples(values: list) -> str:
     return f"(예: {', '.join(repr(v) for v in shown[:3])}{', …' if len(shown) > 3 else ''})" if shown else ""
 
 
+def _other(m, col: str) -> tuple[str, str | None, list[str]]:
+    """키 열의 상대 — `(상대 열, 상대 키를 만든 입력 필드 또는 None, 상대 쪽 출처)`. 상대 키도 입력 필드로 만들었으면 그 프레임의 출처, 아니면 병합 호출의 다른 피연산자의 출처."""
+    other = m.right[m.left.index(col)] if col in m.left else m.left[m.right.index(col)]
+    o_src = next((s for c, s, _, _ in m.sources if c == other and c != col), None)
+    return other, o_src, (m.source_from.get(other, []) if o_src else (m.right_from if col in m.left else m.left_from))
+
+
 def join_pairs(merges, inputs) -> list[Pairs]:
-    """병합 짝(R3-5z ㉝ — 실접속 판 #33 2-b c-8: 원천 필드는 대부분 공백이고 값 있는 행은 기준표에 없는 한 값이라 짝이 0이었는데, 키를 코드에서 입력 필드로 만들어
-    `join_check`·`join_unmatched`가 이름으로 못 찾았고 판정은 병합 뒤 채움을 결함으로 읽었다). 키 열이 `sources`로 입력 필드에 이어진 병합 키마다 그 입력 행이 상대 입력의
-    같은 자리 키 값과 짝이 되는지 센다 — 공백 a · 상대에 있는 값 b · 없는 값 c. 이름 그대로 이어지는 키는 그 둘이 이미 본다. 상대 키를 가진 **다른** 입력이 없으면 세지
-    않는다(그때는 `join_unmatched`의 주가 말한다). 키·채움값은 병합식 조회가 코드에서 읽은 것이다 — 이름·값을 박지 않는다. `inputs`는 `(라벨, 증거, 행들, …)`."""
+    """병합 짝(R3-5z ㉝ → ㊱). 키 열이 `sources`로 입력 필드에 이어진 병합 키마다 — 입력 쪽은 그 필드를 읽는 프레임의 출처와 맞는 읽은 입력, 상대 쪽은 병합 호출의 다른
+    피연산자의 출처와 맞는 읽은 입력(상대 키도 입력 필드로 만들었으면 그 프레임의 출처). 둘 중 하나라도 못 정하면 세지 않고 `why`에 까닭(재생 판 #45 2·3: 이름만 같은 다른
+    입력을 셌다). 짝은 pandas처럼 값이 같을 때 — null 키끼리는 짝이고, 빈 문자열·공백 문자열은 값이다. 코드가 병합 전에 NA로 바꾸는 값(병합식 조회의 `nulls`)은 null로
+    본다(재생 판 #45 4: 원천 공백은 그 바꾸기에 안 걸려 상대의 없음 값과 짝이 될 수 없었는데 공백끼리 짝이라고 보았다). `inputs`는 `(라벨, 증거, 행들, …, 출처 표지)`."""
     out: list[Pairs] = []
     for m in merges:
         if len(m.left) != len(m.right):
             continue
-        for col, *_ in m.sources:
-            other = m.right[m.left.index(col)] if col in m.left else m.left[m.right.index(col)] if col in m.right else None
-            mine = _key_values(m, col, inputs) if other is not None else None
-            theirs = _key_values(m, other, inputs, skip=mine[1]) if mine is not None else None
-            if theirs is None:
+        for col, src, path, line in m.sources:
+            if col not in m.left and col not in m.right:
                 continue
-            label, _, values, where, renamed = mine
-            o_label, _, o_values, _, _ = theirs
-            keys = {_hashable(v) for v in o_values if not _blank(v)}
-            blank = sum(1 for v in values if _blank(v))
-            hit = [v for v in values if not _blank(v) and _hashable(v) in keys]
-            miss = [v for v in values if not _blank(v) and _hashable(v) not in keys]
-            fact = (f"{m.path}:L{m.line}({m.how}) 키 {col}{where}: {label} {len(values)}행 중 키 공백 {blank} · {o_label}.{other}에 있는 값 {len(hit)}행"
-                    f"{_examples(hit)} · 없는 값 {len(miss)}행{_examples(miss)}{renamed}")
-            out.append(Pairs(m, col, fact, not hit and not (blank and any(_blank(v) for v in o_values))))
+            side, o_side = ("left", "right") if col in m.left else ("right", "left")
+            other, o_src, o_origins = _other(m, col)
+            mine = _side(m.source_from.get(col, []), inputs, [src], m)
+            if mine.entry is None:
+                out.append(Pairs(m, col, "", False, f"입력 쪽 — {mine.why}", mine.lacking))
+                continue
+            theirs = _side(o_origins, inputs, [o_src or other], m)
+            if theirs.entry is None or theirs.entry[1] == mine.entry[1]:
+                why = f"상대 쪽 — {theirs.why}" if theirs.entry is None else f"두 쪽이 같은 입력 {mine.entry[0]}이다"
+                out.append(Pairs(m, col, "", False, why))
+                continue
+            key, o_key = mine.keys[0], theirs.keys[0]
+            rules, places = _null_rules(m, side, {col, src, key})
+            o_rules, _ = _null_rules(m, o_side, {other, o_src or other, o_key})
+            values = [r.get(key) if isinstance(r, dict) else None for r in mine.entry[2]]
+            o_keys = {_merge_value(r.get(o_key) if isinstance(r, dict) else None, o_rules) for r in theirs.entry[2]}
+            blank = [v for v in values if _blank(v)]
+            hit = [v for v in values if not _blank(v) and _merge_value(v, rules) in o_keys]
+            miss = [v for v in values if not _blank(v) and _merge_value(v, rules) not in o_keys]
+            na = sum(1 for v in blank if _merge_value(v, rules) == _NA)
+            paired = sum(1 for v in blank if _merge_value(v, rules) in o_keys)
+            tail = (f"(NA {na}행 · 상대와 짝 {paired}행 — " + (f"병합 전 NA 바꾸기 {', '.join(places)}" if places else "병합 전 NA 바꾸기 없음") + ")") if blank else ""
+            fact = (f"{m.path}:L{m.line}({m.how}) 키 {col} ← 입력 필드 {src}({path}:L{line}): {mine.entry[0]} {len(values)}행 중 키 공백 {len(blank)}{tail} · "
+                    f"{theirs.entry[0]}.{other}에 있는 값 {len(hit)}행{_examples(hit)} · 없는 값 {len(miss)}행{_examples(miss)}{mine.renamed}")
+            out.append(Pairs(m, col, fact, not hit and not paired))
     return out
 
 
 def _lacks_source(m, inputs) -> bool:
-    """읽은 입력에 그 병합 키의 입력 필드가 하나도 없고(이름 변환을 거쳐도) 상대 키는 있다 — 표본이면 셀 수 있다(R3-5z ㉞)."""
-    for col, *_ in m.sources:
-        other = m.right[m.left.index(col)] if col in m.left else m.left[m.right.index(col)] if col in m.right else None
-        if other is not None and len(m.left) == len(m.right) and _key_values(m, col, inputs) is None and _key_values(m, other, inputs) is not None:
-            return True
+    """입력 쪽 출처가 메시지(클래스가 받는 값·토픽)인데 읽은 입력이 그것을 못 대고(안 읽음·키 필드 없음) 상대 쪽은 정해진다 — 그 토픽 끝 표본이면 셀 수 있다(R3-5z ㉞ → ㊱).
+    입력 쪽 출처가 다른 자원이면 표본(토픽 끝)으로는 못 센다."""
+    if len(m.left) != len(m.right):
+        return False
+    for col, src, _, _ in m.sources:
+        origins = m.source_from.get(col, [])
+        if (col in m.left or col in m.right) and any(o.startswith(("param:", "topic:")) for o in origins):
+            if _side(origins, inputs, [src], m).lacking:
+                other, o_src, o_origins = _other(m, col)
+                if _side(o_origins, inputs, [o_src or other], m).entry is not None:
+                    return True
     return False
 
 
@@ -272,22 +343,21 @@ def renamed_by(steps, name) -> str | None:
 
 
 def join_check(merges, inputs) -> list[tuple[tuple[str, str], tuple[str, str], str, Any]]:
-    """조인 검사(R3-5g ④-b, P1-5 — 사람 결정 10-20): 병합식마다 그 키 필드를 가진 두 입력의 값 집합이 겹치는지. 안 겹치면 `((왼쪽 라벨, 증거), (오른쪽 라벨,
-    증거), 문구, 병합식)`. 왼쪽 키 필드를 전부 가진 행이 있는 입력이 왼쪽, 오른쪽 키 필드를 가진 **다른** 입력이 오른쪽 — 변수를 따라가지 않는다(필드 이름이
-    사실이다). 한쪽이 비었거나 겹치는 값이 하나라도 있으면 아니다. 코드 비교식이 아니라 양쪽 데이터의 키 차이로만 보이는 거름(사내 작업자 배지: 원천의 빈
-    작업대 코드가 기준표에 없어 inner 병합이 0건)을 이것으로 본다. `inputs`는 `(라벨, 증거, 행들, 쓴 쪽, 원본, 선언 이름)`."""
+    """조인 검사(R3-5g ④-b, P1-5 — 사람 결정 10-20 → R3-5z ㊱): 병합식마다 두 쪽 입력의 키 값 집합이 겹치는지. 안 겹치면 `((왼쪽 라벨, 증거), (오른쪽 라벨, 증거),
+    문구, 병합식)`. 왼쪽은 병합 호출의 왼쪽 피연산자가 온 읽은 입력, 오른쪽은 오른쪽 피연산자가 온 다른 읽은 입력(병합식 조회가 코드로 거슬러 간 출처) — 키 필드 이름만으로
+    고르면 두 입력이 두 이름을 다 가질 때 뒤바뀐 쌍이 나왔다(재생 판 #45 5). 못 정했거나 한쪽이 비었거나 겹치는 값이 하나라도 있으면 아니다. 코드 비교식이 아니라 양쪽
+    데이터의 키 차이로만 보이는 거름(사내 작업자 배지: 원천의 빈 작업대 코드가 기준표에 없어 inner 병합이 0건)을 이것으로 본다. `inputs`는 `(라벨, 증거, 행들, …, 출처 표지)`."""
     out: list[tuple[tuple[str, str], tuple[str, str], str, Any]] = []
-    done: set[frozenset] = set()
     for m in merges:
-        for a_label, a_ev, a_keys in _keyed(inputs, m.left):
-            for b_label, b_ev, b_keys in _keyed(inputs, m.right):
-                pair = frozenset((a_ev, b_ev))
-                if a_ev == b_ev or pair in done or not a_keys or not b_keys or (a_keys & b_keys):
-                    continue
-                done.add(pair)
-                note = (f"{a_label}.{'+'.join(m.left)} {_shown_keys(a_keys)} ↔ {b_label}.{'+'.join(m.right)} {_shown_keys(b_keys)} 겹침 0 "
-                        f"({m.how} 병합)")
-                out.append(((a_label, a_ev), (b_label, b_ev), note, m))
+        a, b = _side(m.left_from, inputs, m.left, m), _side(m.right_from, inputs, m.right, m)
+        if a.entry is None or b.entry is None or a.entry[1] == b.entry[1]:
+            continue
+        a_keys = {tuple(_hashable(r.get(k)) for k in a.keys) for r in a.entry[2] if isinstance(r, dict) and all(k in r for k in a.keys)}
+        b_keys = {tuple(_hashable(r.get(k)) for k in b.keys) for r in b.entry[2] if isinstance(r, dict) and all(k in r for k in b.keys)}
+        if not a_keys or not b_keys or (a_keys & b_keys):
+            continue
+        note = f"{a.entry[0]}.{'+'.join(m.left)} {_shown_keys(a_keys)} ↔ {b.entry[0]}.{'+'.join(m.right)} {_shown_keys(b_keys)} 겹침 0 ({m.how} 병합)"
+        out.append(((a.entry[0], a.entry[1]), (b.entry[0], b.entry[1]), note, m))
     return out
 
 
@@ -828,6 +898,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
     merges_at: dict[str, list] = {}                                                         # 걸은 가지 — 그 홉의 증거 → 그 클래스 범위의 병합식(R3-5z ⑱)
     paired_at: dict[str, list[Pairs]] = {}                                                  # 걸은 가지 — 그 홉의 증거 → 그 클래스의 병합 짝(R3-5z ㉝)
     pair_facts: list[str] = []                                                              # 병합 짝 사실 줄 — 걸은 차례(R3-5z ㉝)
+    undecided: list[tuple[str, str, Pairs]] = []                                            # 입력을 못 정한 병합 키 — (홉, 클래스, 짝)(R3-5z ㊱)
     params_at: dict[str, dict] = {}                                                         # 걸은 가지 — 그 홉의 증거 → 그 클래스의 조회 인자(service·repo)(R3-5z ⑧)
     carried: dict[str, tuple[str, str]] = {}                                                # 아래 홉의 단일값이 그대로 이어진 홉의 증거 → 그 (필드, 값)(R3-5z ⑦)
     # 읽은 키 → (읽기 결과 "ok"·"fail", 값이 댄 쓴 쪽) — 이미 읽은 키를 다른 클래스가 또 나열하면 그 결과를 따르고, 값이 그 클래스를 대면 자기
@@ -863,7 +934,8 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
         params_at[came_from] = dict(branch.params)
         watched_at[came_from] = watch
         real, missed = 0, []                                                                # 실제로 읽은 입력 수, 못 본 입력(R3-5b ②)
-        read_inputs: list[tuple[str, str, list, str, Any, str]] = []                        # 이 클래스가 읽은 입력 — (라벨, 증거, 행들, 쓴 쪽, 원본, 선언 이름)
+        # 이 클래스가 읽은 입력 — (라벨, 증거, 행들, 쓴 쪽, 원본, 선언 이름, 출처 표지). 출처 표지는 병합식 조회의 출처와 맞춰 병합의 두 쪽 입력을 고른다(R3-5z ㊱).
+        read_inputs: list[tuple[str, str, list, str, Any, str, str]] = []
         merges: list = []
         if lookup is not None:
             # 컴포넌트 링크는 입력의 단일값과 무관하게 클래스 파일에서 뽑는다(사람 결정 10-15: 자원 0인 클래스도 `get("X")` 리터럴이 있다) — 멈춘 자리의 뒤 칸.
@@ -1003,7 +1075,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                 hops.append(Hop(key=label, kind=kind, depth=depth + 1, writer=w, service=shown, candidates=list(cands), status=status, bad=bad,
                                 evidence_id=ev, basis=basis, parent=came_from))
                 if got.status == "ok" and raw is not None and w != writer:
-                    read_inputs.append((label, ev, rows_of(raw), w, raw, name))
+                    read_inputs.append((label, ev, rows_of(raw), w, raw, name, f"{kind}:{name}"))
                 if keyed is not None:
                     # 구독 토픽은 **그 클래스 코드**에서(R3-5r ② — 평가자 회신 10-30 4(b): 공유 config의 서비스 선언은 법인마다 10~11개라 상한 3은 고르는 규칙이
                     # 된다): 그 클래스의 `code.resources` 읽기 `[topic]`마다 보존 범위 한 번(`kafka.offsets`, 본문 없음, 상한 없음) — 비었으면 그 홉이 나쁨이다.
@@ -1130,7 +1202,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                     real += 1                                                          # 메시지도 읽은 입력이다 — 정상이면 "입력이 다 정상"에 든다
                     pointed_at[ev] = (topic, data.get("begin"), data.get("end"))
                     status, bad, carry = await judged(rows_of(boxed), status, bad, ev)
-                    read_inputs.append((label, ev, rows_of(boxed), "", None, topic))
+                    read_inputs.append((label, ev, rows_of(boxed), "", None, topic, f"topic:{topic}"))
                 hops.append(Hop(key=label, kind="message", depth=depth + 1, service=shown, candidates=list(svcs), status=status, bad=bad,
                                 evidence_id=ev, basis=f"{writer}{tag}를 댄 키 값의 포인터 {pointer.get('at', '')} ({came_from})", parent=came_from))
         elif not stopped and not real and not missed:
@@ -1164,15 +1236,17 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                     hops[at] = hops[at].model_copy(update={"bad": True, "status": f"나쁨 — {what}: {text} ({merge.path}:L{merge.line}) · "
                                                                                     + (old[len("정상 — "):] if old.startswith("정상 — ") else old)})
                     joined_at[ev_] = (merge, text, head, first)
-                    _, _, _, w_, raw_, name_ = next(e for e in read_inputs if e[1] == ev_)
+                    _, _, _, w_, raw_, name_, _ = next(e for e in read_inputs if e[1] == ev_)
                     if w_:
                         next_branches, shown_, cands_ = branches(w_, name_)
                         hops[at] = hops[at].model_copy(update={"service": shown_, "candidates": list(cands_)})
                         frontier += [(w_, b, depth + 1, ev_, None, pointer_of(_unwrap(raw_)) if raw_ is not None else {}) for b in next_branches]
             if read_inputs:
-                # 키를 입력 필드로 만든 병합 키의 짝(R3-5z ㉝) — 이미 읽은 입력으로, 읽기 수 밖. 센 병합은 아래 "못 센다" 주가 틀린 말이라 뺀다.
+                # 키를 입력 필드로 만든 병합 키의 짝(R3-5z ㉝) — 이미 읽은 입력으로, 읽기 수 밖. 두 쪽 입력은 코드가 거슬러 간 출처로 고르고(㊱), 못 정한 키는 주로 —
+                # 걷기 뒤 표본(㉞)이 셀 수 있으니 그 주는 표본 뒤에 단다. 센(또는 못 정한) 병합은 아래 "못 센다" 주가 겹친다.
                 paired_at[came_from] = join_pairs(merges, read_inputs)
-                pair_facts.extend(f"{writer}: 병합 짝 {p.fact}" for p in paired_at[came_from])
+                pair_facts.extend(f"{writer}: 병합 짝 {p.fact}" for p in paired_at[came_from] if p.fact)
+                undecided += [(came_from, writer, p) for p in paired_at[came_from] if p.why]
                 counted = {id(p.merge) for p in paired_at[came_from]}
                 # 키 필드를 가진 입력 행이 없는 병합식(측정 #18 P0-a의 다른 가능성 — 변환 뒤 이름이 다르면 겹침을 못 센다). 읽은 입력이 없으면 "입력을 모른다"가 말한다.
                 for merge, why in join_unmatched(merges, read_inputs):
@@ -1182,7 +1256,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
         # 읽은 입력이 없으면("모른다") 클래스 본문. 메시지만 읽은 클래스(인덱스 자원 0)는 읽는 메서드 줄이 없어 클래스 본문이다.
         walked_at[came_from] = walked_at[came_from]._replace(inputs=real, missed=tuple(missed),
                                                              at=(reader_at(text) if real or missed else None) or class_at(text))
-        inputs_at[came_from] = [(e[0], e[1], e[2]) for e in read_inputs]
+        inputs_at[came_from] = [(e[0], e[1], e[2], e[6]) for e in read_inputs]
     # 쓰기 경로(R3-5z ⑥·⑬)는 걷기가 끝난 뒤 — 읽기 수·시간 상한 밖에서(R3-5z ⑰ — 측정 #34 3: 없는 키 홉마다 받는 쪽 코드를 보느라 A 꼬리 걷기가 20초 → 40초, c-1이 30초
     # 상한에 걸려 원천 유형 0건 사실 전에 멈췄다). 행과 멈춤 문구는 같다 — 멈춤은 아래에서 만든다.
     for ev_, row_, rtext_, name_, label_, w_, params_ in later:
@@ -1241,11 +1315,17 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                 messages = data.get("messages") or []
                 rows = [r for msg in messages for r in _message_rows(msg)
                         if any(k in wanted or any(renamed_by(steps, k) in wanted for steps in renames) for k in r)]
-                found = join_pairs(lacking, [(f"{topic} 끝 표본 {len(messages)}건(키 필드가 든 행만)", sev, rows), *have])
+                done = {(id(p.merge), p.col) for p in paired_at.get(at, []) if p.fact}
+                found = [p for p in join_pairs(lacking, [(f"{topic} 끝 표본 {len(messages)}건(키 필드가 든 행만)", sev, rows, f"topic:{topic}"), *have])
+                         if p.fact and (id(p.merge), p.col) not in done]
                 paired_at.setdefault(at, []).extend(found)
                 pair_facts.extend(f"{who_}: 병합 짝 {p.fact}" for p in found)
-                if not found:
+                if not rows:
                     pair_facts.append(f"{who_}: 병합 짝 표본 {topic} 끝 {len(messages)}건에 키 필드({', '.join(sorted(wanted))})가 든 행이 없다")
+    # 입력을 못 정한 병합 키(R3-5z ㊱ — 재생 판 #45 2: 못 정하면 세지 말고 주로). 표본이 센 키는 뺀다.
+    for at_, who_, p in undecided:
+        if not any(q.fact and q.merge is p.merge and q.col == p.col for q in paired_at.get(at_, [])):
+            remember(f"{who_}: 병합식 {p.merge.path}:L{p.merge.line} 키 {p.col}의 입력을 못 정했다({p.why}) {JOIN_NOTE_MARKS[1]}")
     # 멈춘 자리 = 가장 깊은 나쁜 홉(같은 깊이면 먼저 읽은 것). 사유와 다음 칸은 **그 홉**의 일로 만든다 — 마지막 실패나 첫 "모름"이 아니라.
     bad_hops = [h for h in hops if h.bad]
     stop_hop = max(bad_hops, key=lambda h: h.depth) if bad_hops else hops[0]
@@ -1394,7 +1474,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
         **그 클래스 코드가 읽는 필드**(평가자 덧붙임 — 처리 시각처럼 오늘인 필드를 고르면 "0일 전"이 나온다; 단일값 조회와 같은 범위에 필드 이름이 리터럴로 든 것)의
         가장 늦은 값과 부른 날(그 입력 증거의 시각 — 재생이면 녹화 시각; 걷기의 시계는 지금이다)의 차. 읽는 필드를 못 풀면(조회 없음·실패·못 이은 컴포넌트) 날짜 꼴
         필드 전부. 풀었는데 하나도 안 읽으면 빈 문자열."""
-        found = [(lab, iev, latest_dates(rows_)) for lab, iev, rows_ in inputs_at[at_ev]]
+        found = [(lab, iev, latest_dates(rows_)) for lab, iev, rows_, _ in inputs_at[at_ev]]
         dated_fields = list(dict.fromkeys(f for _, _, got in found for f in got))
         if not dated_fields:
             return ""
@@ -1429,7 +1509,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
         up = walked_at.get(ev)
         if (ev == at_ev or carried.get(ev) == (hit.field, hit.value)) and up is not None and inputs_at.get(ev):
             parts = [f"{lab} {sum(1 for r in rows_ if _blank(r.get(hit.field)))}/{len(rows_)}"
-                     for lab, _, rows_ in inputs_at[ev] if any(hit.field in r for r in rows_)]
+                     for lab, _, rows_, _ in inputs_at[ev] if any(hit.field in r for r in rows_)]
             fact += f" · 멈춘 {up.writer}의 입력에서 {hit.field}가 빈 행 {', '.join(parts)}" if parts else f" · 멈춘 {up.writer}의 입력에 {hit.field} 필드가 없다"
         facts.append(fact)
     if dated is not None and inputs_at.get(ev) and (line := await date_line(dated, ev)):

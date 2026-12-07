@@ -15,8 +15,8 @@ async def _join_walk():
     table = {("code.resources", "W0"): _res("W0", [("in:a:{line}", "rediskey"), ("ref:{line}", "rediskey")]),
              ("redis.get", "in:a:L1"): _value(rows=[{"ws": "", "n": 1}]),
              ("redis.get", "ref:L1"): _value(codes=[{"ws": "A"}, {"code": "B", "zz": None}])}
-    left = MergeHit(path="w0.py", line=5, text="", left=["ws"], right=["ws"], how="left")
-    only = MergeHit(path="w0.py", line=9, text="", left=["code"], right=["zz"])
+    left = MergeHit(path="w0.py", line=5, text="", left=["ws"], right=["ws"], how="left", left_from=["rediskey:in:a:{line}"], right_from=["rediskey:ref:{line}"])
+    only = MergeHit(path="w0.py", line=9, text="", left=["code"], right=["zz"], left_from=["rediskey:ref:{line}"], right_from=["rediskey:ref:{line}"])
     lookup = _Lookup({("W0", ()): FilterScan(files=["w0.py"], merges=[left, only])})
     return (await run_walk(_state(), runner=_Reads(table), classes=frozenset({"W0"}), lookup=lookup, clock=lambda: T0))["walk"]
 

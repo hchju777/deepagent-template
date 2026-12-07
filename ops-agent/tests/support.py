@@ -379,3 +379,43 @@ else:
                             encoding="utf-8")
         launcher.chmod(0o755)
     return launcher
+
+
+# ── R3-5z ㉟·㊱ — c-8 모양 고정물(재생 판 #45): 걷기와 병합식 조회가 같이 쓴다 ──
+
+def line_merge_source() -> str:
+    """c-8 모양 — 병합 L54·L60·L184, 키를 만든 자리 L154. 원천 메시지 행은 진입 메서드의 인자, 기준표·달력은 redis 키. 원천은 병합 전에 빈 문자열만 NA로 바꾸고
+    달력은 코드 열의 빈 문자열만 바꾼다."""
+    head = ['"""라인 병합 — 원천 메시지 행을 기준표·달력과 잇는다."""', "import json", "", "import numpy as np", "import pandas as pd", "", "",
+            "class LineMerger:",
+            "    def handle(self, records):",
+            "        src = pd.DataFrame(records)",
+            '        src = src.replace("", np.nan)',
+            "        master = self._master()",
+            "        cal = self._calendar()",
+            "        lines = self._lines(src)",
+            "        return self._join(master, lines, cal)"]
+    body = {40: "    def _join(self, master, lines, cal):",
+            41: '        groups = master[["wg_code", "wg_name"]]',
+            54: '        joined = master.merge(lines, left_on="code", right_on="line_key", how="left")',
+            60: '        out = lines.merge(groups, left_on="wg", right_on="wg_code", how="outer").fillna("-")',
+            61: "        days = self._days(lines, cal)",
+            62: "        return joined, out, days",
+            120: "    def _master(self):",
+            121: '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["master"]) or "[]"))',
+            130: "    def _calendar(self):",
+            131: '        raw = self.redis.get(self.cfg["redis_key"]["calendar"])',
+            132: '        return pd.DataFrame(json.loads(raw or "[]"))',
+            150: "    def _lines(self, df):",
+            151: "        rows = []",
+            152: '        for r in df.to_dict("records"):',
+            153: "            rows.append({",
+            154: '                "line_key": r.get("line_cd"), "wg": r.get("wg_code")})',
+            155: "        return pd.DataFrame(rows)",
+            180: "    def _days(self, lines, cal):",
+            181: '        cal = cal.replace({"code": {"": None}})',
+            184: '        return lines.merge(cal, left_on="line_key", right_on="code", how="inner")'}
+    return "\n".join(head + [body.get(n, "") for n in range(len(head) + 1, max(body) + 1)]) + "\n"
+
+
+LM = "wk/line_merge.py"
