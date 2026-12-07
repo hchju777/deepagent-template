@@ -31,7 +31,7 @@ import ast
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from src.domain.base import Clock
 from src.domain.case import FilterHit, FilterScan, MergeHit, MessageKeyHit, MessageKeys
@@ -305,6 +305,417 @@ def merge_pairs(text: str) -> list[tuple[int, tuple[str, ...], tuple[str, ...], 
 
 def comparison_lines(text: str, field: str, value: str) -> list[tuple[int, str]]:
     return [(i, body) for i, f, v, _op, body in comparison_pairs(text) if f == field and v == value]
+
+
+# ── R3-5z ㉟ — 병합 피연산자의 출처(재생 판 #45: 짝 세기가 키 필드 이름을 가진 첫 읽은 입력을 골라, 같은 이름 필드를 가진 다른 입력을 셌다) ──
+# 병합 호출의 두 피연산자와 키를 만든 프레임을 범위 파일의 AST로 거슬러, 닿은 식의 줄에 있는 인덱스 읽기 자원 참조를 출처로 삼는다. 실행이 아니라 사실만 — 이름은 그
+# 함수에서 그 줄 앞의 가장 가까운 대입(그 뒤 그 이름을 바꾸는 문장까지), 변환 호출은 받는 쪽과 위치 인자를 따라간다. 읽기 동사 호출(`redis.get(…)`)의 받는 쪽은 접속
+# 객체이고 인자는 키라 출처가 아니다 — 키 자리로만 본다(자원 참조만 줍는다). 진입 메서드의 `redis`·`cfg` 인자가 받는 값 표지로 섞이면 걷기가 메시지 입력까지 후보로
+# 더해 같은 이름 필드에서 여럿이 된다. 범위 안 호출 자리가 없거나 그 자리들이 출처를 못 대는 함수 인자는 "클래스가 받는 값"(`param:<함수>.<인자>`)이다.
+_NA_ATTRS = frozenset(("nan", "NaN", "NA", "NaT"))
+# 키 인자로 읽는 접속 객체의 동사 — `get`은 첫 인자가 문자열 리터럴이면 프레임·행·사전의 필드 읽기(`r.get("f")`·`doc.get("k", [])`)라 뺀다(그 줄에 자원
+# 참조가 있으면 읽기). 그 밖의 읽기 동사(`query`·`select`·`count` …)는 프레임 메서드와 이름이 겹쳐 그 줄에 자원 참조가 있을 때만 읽기로 본다.
+_CLIENT_VERBS = frozenset(("get", "mget", "hget", "hgetall", "lrange", "smembers", "xread", "scan", "find", "find_one", "aggregate", "poll", "consume"))
+_DATA_KEYWORDS = frozenset(("left", "right", "data", "other", "objs"))
+_TRACE_STEPS = 4000
+_TRACE_DEPTH = 24
+
+
+class Flow(NamedTuple):
+    origins: tuple[str, ...]                        # `<종류>:<이름>`(인덱스 읽기 자원) · `param:<함수>.<인자>`(클래스가 받는 값)
+    lines: frozenset                                # 닿은 식의 자리 `(파일, 줄)` — 키를 만든 자리가 이 길에 있는가
+    nulls: tuple[tuple[str, str, str, str], ...]    # 병합 전 NA로 바꾸기 `(열|"", value|regex, 리터럴, <파일>:L<n>)`
+
+
+def _is_na(node) -> bool:
+    if isinstance(node, ast.Constant):
+        return node.value is None
+    if isinstance(node, ast.Attribute):
+        return node.attr in _NA_ATTRS
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "float" and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant) and str(node.args[0].value).lower() == "nan")
+
+
+def _column(node) -> str:
+    return node.slice.value if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str) else ""
+
+
+def na_rules(call) -> list[tuple[str, str, str]]:
+    """`<x>.replace(…)`가 NA로 바꾸는 것 — `(열|"", value|regex, 리터럴)`(R3-5z ㉟ — 재생 판 #45 4: 원천의 공백은 코드의 바꾸기에 안 걸리는 값이라 상대의 없음 값과 짝이
+    될 수 없었다). 값·값 목록 + NA, `{값: NA}`, `{열: {값: NA}}`, `regex=True`면 패턴, `regex=<패턴>`. 받는 쪽이 `<x>["<열>"]`이면 그 열 한정. NA는 `None`·
+    `<모듈>.nan|NA|NaN|NaT`·`float("nan")`. 값이 NA가 아니거나 변수면 없음."""
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "replace"):
+        return []
+    col = _column(call.func.value)
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    flag = kw.get("regex")
+    if isinstance(flag, ast.Constant) and isinstance(flag.value, str):
+        value = call.args[0] if call.args else kw.get("value")
+        return [(col, "regex", flag.value)] if value is not None and _is_na(value) else []
+    kind = "regex" if isinstance(flag, ast.Constant) and flag.value is True else "value"
+    to = call.args[0] if call.args else kw.get("to_replace")
+    value = call.args[1] if len(call.args) > 1 else kw.get("value")
+    if isinstance(to, ast.Dict) and value is None:
+        out: list[tuple[str, str, str]] = []
+        for k, v in zip(to.keys, to.values):
+            if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
+                continue
+            if isinstance(v, ast.Dict):
+                out += [(k.value, kind, kk.value) for kk, vv in zip(v.keys, v.values)
+                        if isinstance(kk, ast.Constant) and isinstance(kk.value, str) and _is_na(vv)]
+            elif _is_na(v):
+                out.append((col, kind, k.value))
+        return out
+    if value is None or not _is_na(value):
+        return []
+    if isinstance(to, ast.Constant) and isinstance(to.value, str):
+        return [(col, kind, to.value)]
+    if isinstance(to, (ast.List, ast.Tuple)):
+        return [(col, kind, e.value) for e in to.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+    return []
+
+
+def _own_nodes(fn):
+    """함수 본문의 노드 — 안쪽 함수·클래스 정의 밑은 뺀다(그 이름은 그 안의 것이다)."""
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _bound_names(target) -> set[str]:
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
+
+
+def _params(fn) -> list[str]:
+    a = fn.args
+    return [p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)]
+
+
+_SETTING_ROOTS = frozenset(("cfg", "config", "conf", "settings"))
+
+
+def _setting(node) -> bool:
+    """식의 사슬(첨자·속성·호출 받는 쪽)에 설정 이름(`cfg`·`config`·`conf`·`settings`, `self.<그것>`)이 있는가."""
+    while isinstance(node, (ast.Subscript, ast.Attribute, ast.Call)):
+        if isinstance(node, ast.Attribute) and node.attr.lower() in _SETTING_ROOTS:
+            return True
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return isinstance(node, ast.Name) and node.id.lower() in _SETTING_ROOTS
+
+
+def _base_name(node) -> str:
+    while isinstance(node, (ast.Subscript, ast.Attribute)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _parse_all(texts: dict[str, str]) -> dict:
+    trees = {}
+    for path, text in texts.items():
+        try:
+            trees[path] = ast.parse(text)
+        except (SyntaxError, ValueError):
+            continue
+    return trees
+
+
+class _Tracer:
+    """범위 파일 안에서 프레임 식을 거슬러 간다. `reads`는 `(경로, 줄)` → 그 줄의 인덱스 읽기 자원 표지. `self.<메서드>`는 같은 파일의 정의가 먼저다."""
+
+    def __init__(self, trees: dict, reads: dict):
+        self.reads = reads
+        self.parent: dict[int, ast.AST] = {}
+        self.fn_of: dict[int, Any] = {}
+        self.funcs: dict[str, list[tuple[str, Any]]] = {}
+        self.calls: dict[str, list[tuple[str, ast.Call]]] = {}
+        self.attrs: dict[str, list[tuple[str, ast.AST]]] = {}
+        self.modules: dict[str, set[str]] = {}
+        for path, tree in trees.items():
+            self.modules[path] = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+            for node in ast.walk(tree):
+                for child in ast.iter_child_nodes(node):
+                    self.parent[id(child)] = node
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.funcs.setdefault(node.name, []).append((path, node))
+                    for inner in _own_nodes(node):
+                        self.fn_of[id(inner)] = node
+                elif isinstance(node, ast.Call):
+                    f = node.func
+                    if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls"):
+                        self.calls.setdefault(f.attr, []).append((path, node))
+                    elif isinstance(f, ast.Name):
+                        self.calls.setdefault(f.id, []).append((path, node))
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                            self.attrs.setdefault(t.attr, []).append((path, node.value))
+        self.reset()
+
+    def reset(self) -> None:
+        self.steps, self.seen, self.origins, self.lines, self.nulls = 0, set(), {}, set(), {}
+
+    def flow(self) -> Flow:
+        return Flow(tuple(self.origins), frozenset(self.lines), tuple(self.nulls))
+
+    def _method(self, path: str, name: str):
+        found = self.funcs.get(name, [])
+        return next((f for f in found if f[0] == path), found[0] if found else None)
+
+    def _tokens(self, path: str, node) -> None:
+        for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+            for tok in self.reads.get((path, ln), ()):
+                self.origins.setdefault(tok, None)
+
+    def expr(self, path: str, node, *, keys: bool = False, bind: dict | None = None, depth: int = 0) -> None:
+        """식 하나. `keys`면 키 자리 — 그 줄들의 자원 참조만 줍고 받는 값·NA 바꾸기는 안 줍는다. 값 자리는 읽기 호출·설정 꼴 식에서만 자원 참조를 줍는다 — 참조는 줄
+        단위라 식 전체로 주우면 한 줄 병합에서 다른 쪽 피연산자가 읽은 자원이 섞인다."""
+        self.steps += 1
+        if node is None or depth > _TRACE_DEPTH or self.steps > _TRACE_STEPS:
+            return
+        for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+            self.lines.add((path, ln))
+        if keys:
+            self._tokens(path, node)
+        bound: set[str] = set()
+        for n in ast.walk(node):
+            if isinstance(n, ast.comprehension):
+                bound |= _bound_names(n.target)
+            elif isinstance(n, ast.Lambda):
+                bound |= set(_params(n))
+        self._walk(path, node, keys, bind or {}, depth, bound)
+
+    def _walk(self, path, node, keys, bind, depth, bound) -> None:
+        if not keys and isinstance(node, (ast.Subscript, ast.Attribute, ast.Call)) and _setting(node):
+            # 설정 꼴 식(`cfg["redis_key"][…]`·`self.config.get(…)`) — 자원 이름을 고르는 키 자리다. 읽기 동사 없이 넘겨도(`load_rows(cfg[…])`) 그 참조가 출처다.
+            self._tokens(path, node)
+            keys = True
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id not in bound and node.id not in ("self", "cls") and node.id not in self.modules.get(path, ()):
+                self.name(path, self.fn_of.get(id(node)), node.id, node.lineno, keys=keys, bind=bind, depth=depth + 1)
+            return
+        if isinstance(node, ast.JoinedStr):
+            keys = True
+        if isinstance(node, ast.Subscript):
+            self._walk(path, node.value, keys, bind, depth, bound)
+            self._walk(path, node.slice, True, bind, depth, bound)
+            return
+        if isinstance(node, ast.Attribute):
+            up = self.parent.get(id(node))
+            if isinstance(node.value, ast.Name) and node.value.id == "self" and not (isinstance(up, ast.Call) and up.func is node):
+                for p2, value in self.attrs.get(node.attr, []):
+                    self.expr(p2, value, keys=keys, depth=depth + 1)
+                return
+            self._walk(path, node.value, keys, bind, depth, bound)
+            return
+        if isinstance(node, ast.Call):
+            self._call(path, node, keys, bind, depth, bound)
+            return
+        for child in ast.iter_child_nodes(node):
+            self._walk(path, child, keys, bind, depth, bound)
+
+    def _call(self, path, call, keys, bind, depth, bound) -> None:
+        f = call.func
+        if not keys:
+            for rule in na_rules(call):
+                self.nulls.setdefault((*rule, f"{path}:L{call.lineno}"), None)
+        if isinstance(f, ast.Attribute):
+            verb, recv = f.attr, f.value
+            read_line = any(self.reads.get((path, ln)) for ln in range(call.lineno, (call.end_lineno or call.lineno) + 1))
+            literal = bool(call.args) and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)
+            if verb in flowgraph.READ_VERBS and read_line or verb in _CLIENT_VERBS and not (verb == "get" and literal):
+                self._tokens(path, call)
+                for a in (*call.args, *(k.value for k in call.keywords)):
+                    self._walk(path, a, True, bind, depth, bound)
+                return
+            if isinstance(recv, ast.Name) and recv.id in ("self", "cls"):
+                target = self._method(path, verb)
+                if target is not None:
+                    self._enter(path, call, target, keys, bind, depth)
+                    return
+            elif isinstance(recv, ast.Name) and recv.id in self.modules.get(path, ()):
+                recv = None                                                  # `pd.DataFrame(…)`·`json.loads(…)` — 모듈 이름은 출처가 아니다
+            if recv is not None:
+                self._walk(path, recv, keys, bind, depth, bound)
+        elif isinstance(f, ast.Name):
+            target = self._method(path, f.id) if f.id not in bound else None
+            if target is not None and _params(target[1])[:1] not in (["self"], ["cls"]):
+                self._enter(path, call, target, keys, bind, depth)
+                return
+        else:
+            self._walk(path, f, keys, bind, depth, bound)
+        for a in call.args:
+            self._walk(path, a.value if isinstance(a, ast.Starred) else a, keys, bind, depth, bound)
+        for k in call.keywords:
+            # 키워드는 설정 자리(`on=`·`columns=`·`format(line=…)`) — 자원 참조만 줍는다. 데이터 키워드(`left=`·`right=`·`data=`·`other=`·`objs=`)만 값이다.
+            self._walk(path, k.value, keys or k.arg not in _DATA_KEYWORDS, bind, depth, bound)
+
+    def _enter(self, path, call, target, keys, bind, depth) -> None:
+        """`self.<메서드>(…)`·같은 범위 함수 — 그 return 식들을 인자를 이어서 따라간다."""
+        p2, fn = target
+        params = _params(fn)
+        if params[:1] in (["self"], ["cls"]):
+            params = params[1:]
+        given: dict = {}
+        for i, a in enumerate(call.args):
+            if isinstance(a, ast.Starred):
+                break
+            if i < len(params):
+                given[(id(fn), params[i])] = (path, a, bind)
+        for k in call.keywords:
+            if k.arg in params:
+                given[(id(fn), k.arg)] = (path, k.value, bind)
+        for node in _own_nodes(fn):
+            if isinstance(node, ast.Return) and node.value is not None:
+                self.expr(p2, node.value, keys=keys, bind=given, depth=depth + 1)
+
+    def name(self, path: str, fn, name: str, before: int, *, keys: bool, bind: dict, depth: int) -> None:
+        """이름 하나 — 그 함수에서 그 줄 앞의 가장 가까운 대입(그 뒤 그 이름을 바꾸는 문장까지), 없으면 함수 인자(이은 호출의 인자 → 범위 안 호출 자리 → 받는 값)."""
+        key = (path, id(fn), name, before, keys)
+        if fn is None or key in self.seen or depth > _TRACE_DEPTH:
+            return
+        self.seen.add(key)
+        latest = None
+        for node in _own_nodes(fn):
+            line = getattr(node, "lineno", 0)
+            if not line or line >= before:
+                continue
+            value = None
+            if isinstance(node, ast.Assign) and any(name in _bound_names(t) for t in node.targets if isinstance(t, (ast.Name, ast.Tuple, ast.List))):
+                value = node.value
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and isinstance(node.target, ast.Name) and node.target.id == name:
+                value = node.value
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and name in _bound_names(node.target):
+                value = node.iter
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                value = next((i.context_expr for i in node.items if i.optional_vars is not None and name in _bound_names(i.optional_vars)), None)
+            if value is not None and (latest is None or line >= latest[0]):
+                latest = (line, value)
+        if latest is not None:
+            self.expr(path, latest[1], keys=keys, bind=bind, depth=depth + 1)
+            self._changes(path, fn, name, latest[0], before, keys, bind, depth)
+            return
+        params = _params(fn)
+        if name not in params:
+            return
+        if (id(fn), name) in bind:
+            p0, arg, outer = bind[(id(fn), name)]
+            self.expr(p0, arg, keys=keys, bind=outer, depth=depth + 1)
+            return
+        at = params.index(name) - (1 if params[:1] in (["self"], ["cls"]) else 0)
+        had = len(self.origins)
+        for p0, call in self.calls.get(fn.name, []):
+            arg = next((k.value for k in call.keywords if k.arg == name), None)
+            if arg is None and 0 <= at < len(call.args) and not any(isinstance(a, ast.Starred) for a in call.args[:at + 1]):
+                arg = call.args[at]
+            self.expr(p0, arg, keys=keys, depth=depth + 1)
+        if len(self.origins) == had and not keys:
+            self.origins.setdefault(f"param:{fn.name}.{name}", None)
+
+    def _changes(self, path, fn, name, after: int, before: int, keys, bind, depth) -> None:
+        """대입과 쓰는 줄 사이에서 그 이름을 바꾸는 문장 — `x[…] = v`·`x.<속성> = v`·`x.append(v)`·`x[…].replace(…, inplace=True)`."""
+        for node in _own_nodes(fn):
+            if not (after < getattr(node, "lineno", 0) < before):
+                continue
+            if isinstance(node, ast.Assign):
+                if any(isinstance(t, (ast.Subscript, ast.Attribute)) and _base_name(t) == name for t in node.targets):
+                    self.expr(path, node.value, keys=keys, bind=bind, depth=depth + 1)
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) \
+                    and _base_name(node.value.func.value) == name:
+                call = node.value
+                if call.func.attr in ("append", "extend", "insert", "update"):
+                    for a in call.args:
+                        self.expr(path, a, keys=keys, bind=bind, depth=depth + 1)
+                elif not keys and any(k.arg == "inplace" and isinstance(k.value, ast.Constant) and k.value.value is True for k in call.keywords):
+                    for rule in na_rules(call):
+                        self.nulls.setdefault((*rule, f"{path}:L{call.lineno}"), None)
+
+    def frame_at(self, path: str, node) -> None:
+        """키를 만든 자리의 프레임 식 — 컴프리헨션·for 변수면 그 반복 대상, lambda 인자면 그 lambda를 받는 호출의 받는 쪽."""
+        if not isinstance(node, ast.Name):
+            self.expr(path, node)
+            return
+        up = self.parent.get(id(node))
+        while up is not None and not isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            if isinstance(up, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                gen = next((g for g in up.generators if node.id in _bound_names(g.target)), None)
+                if gen is not None:
+                    self.expr(path, gen.iter)
+                    return
+            if isinstance(up, ast.Lambda) and node.id in _params(up):
+                holder = self.parent.get(id(up))
+                if isinstance(holder, ast.Call) and isinstance(holder.func, ast.Attribute):
+                    self.expr(path, holder.func.value)
+                return
+            up = self.parent.get(id(up))
+        self.name(path, self.fn_of.get(id(node)), node.id, node.lineno, keys=False, bind={}, depth=0)
+
+
+def _merge_operands(call, modules: set[str]):
+    """병합 호출의 `(왼쪽 식, 오른쪽 식)` — `x.merge(y)`는 x·y, `pd.merge(x, y)`(받는 쪽이 모듈 이름)는 첫 두 인자, 키워드 `left=`·`right=`도."""
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    recv = call.func.value
+    if isinstance(recv, ast.Name) and recv.id in modules:
+        return kw.get("left", call.args[0] if call.args else None), kw.get("right", call.args[1] if len(call.args) > 1 else None)
+    return recv, kw.get("right", call.args[0] if call.args else None)
+
+
+def _with_flows(m: MergeHit, flows: dict, by_source: dict, made: list[tuple[str, str, str, int]]) -> MergeHit:
+    """병합식에 쪽마다 출처·NA 바꾸기, 그 쪽 피연산자의 길에 있는 키를 만든 자리와 그 프레임의 출처를 싣는다(R3-5z ㉟)."""
+    empty = Flow((), frozenset(), ())
+    left, right = flows.get((m.path, m.line), (empty, empty))
+    sources = [s for s in made if (s[0] in m.left and (s[2], s[3]) in left.lines) or (s[0] in m.right and (s[2], s[3]) in right.lines)]
+    return m.model_copy(update={"sources": sources, "left_from": list(left.origins), "right_from": list(right.origins),
+                                "source_from": {s[0]: list(by_source.get((s[0], s[2], s[3]), empty).origins) for s in sources},
+                                "nulls": [("left", *n) for n in left.nulls] + [("right", *n) for n in right.nulls]})
+
+
+def merge_flows(texts: dict[str, str], reads: dict, within: list[str]) -> dict[tuple[str, int], tuple[Flow, Flow]]:
+    """`within` 파일의 병합 호출마다 `(파일, 줄) → (왼쪽 흐름, 오른쪽 흐름)`(R3-5z ㉟). `merge_pairs`와 같은 호출(리터럴 키)만, 한 줄에 첫 것. 따라가는 범위는 `texts`
+    전부. 깨진 파일은 없음 — 던지지 않는다."""
+    trees = _parse_all(texts)
+    tracer = _Tracer(trees, reads)
+    out: dict[tuple[str, int], tuple[Flow, Flow]] = {}
+    for path in within:
+        if path not in trees:
+            continue
+        lines = {i for i, *_ in merge_pairs(texts[path])}
+        for call in ast.walk(trees[path]):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "merge" and call.lineno in lines):
+                continue
+            sides = []
+            for operand in _merge_operands(call, tracer.modules.get(path, set())):
+                tracer.reset()
+                tracer.expr(path, operand)
+                sides.append(tracer.flow())
+            out.setdefault((path, call.lineno), (sides[0], sides[1]))
+    return out
+
+
+def source_flows(texts: dict[str, str], reads: dict, made: list[tuple[str, str, str, int]]) -> dict[tuple[str, str, int], Flow]:
+    """키를 만든 자리 `(열, 입력 필드, 파일, 줄)`마다 그 필드를 읽는 프레임(`<프레임>.get("<필드>")`·`<프레임>["<필드>"]`의 `<프레임>`)의 흐름 — `(열, 파일, 줄) → 흐름`
+    (R3-5z ㉟ — 재생 판 #45 2). 자리를 못 찾으면 빈 흐름."""
+    trees = _parse_all(texts)
+    tracer = _Tracer(trees, reads)
+    out: dict[tuple[str, str, int], Flow] = {}
+    for col, field, path, line in made:
+        tracer.reset()
+        node = None
+        for n in (ast.walk(trees[path]) if path in trees else ()):
+            if getattr(n, "lineno", None) != line:
+                continue
+            if isinstance(n, ast.Subscript) and _column(n) == field:
+                node = n.value
+            elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and n.args
+                  and isinstance(n.args[0], ast.Constant) and n.args[0].value == field):
+                node = n.func.value
+            if node is not None:
+                tracer.frame_at(path, node)
+                break
+        out[(col, path, line)] = tracer.flow()
+    return out
 
 
 # ── R3-5z ⑬ — 메시지 필드로 잇기(측정 #34 재생 걷기: 받는 쪽이 키를 config로 선언하지 않고 메시지가 실은 이름으로 쓴다) ──
@@ -1077,12 +1488,18 @@ class DeployedCode(DeployedCodePort):
                   for path in files for i, left, right, how, body, follow in merge_pairs(snap.get(path, ""))]
         # 병합 키를 입력 필드로 만든 자리(R3-5z ⑱) — 같은 범위의 파일에서. 걷기가 채움값이 나쁜 값과 같은 병합의 키를 입력 필드까지 잇는다.
         made = [(col, field, path, line) for path in files for col, field, line in key_sources(snap.get(path, ""))]
-        merges = [m.model_copy(update={"sources": [s for s in made if s[0] in m.left or s[0] in m.right]}) for m in merges]
+        # 두 피연산자와 키를 만든 프레임이 온 곳(R3-5z ㉟ — 재생 판 #45) — 따라가는 범위는 비교 범위에 이은 컴포넌트가 진입에서 닿는 멤버 파일까지(⑳b와 같다). 키를 만든
+        # 자리는 그 쪽 피연산자의 길에 있는 것만 그 병합의 것이다 — 이름만 같은 다른 프레임에서 만든 열이 붙으면 걷기가 엉뚱한 필드를 센다.
+        extra = [p for cid in linked_ids for p in self._member_files(cid) if p in snap]
+        texts = {p: snap.get(p, "") for p in dict.fromkeys([*files, *extra])}
+        reads = self._read_lines(sym.repo, set(texts))
+        flows = merge_flows(texts, reads, files)
+        by_source = source_flows(texts, reads, made) if made else {}
+        merges = [_with_flows(m, flows, by_source, made) for m in merges]
         # 같은 범위의 컬럼 이름 변환(R3-5z ⑳ — 측정 #35 후속 1) — 병합 키를 만든 코드의 필드 이름이 변환 뒤 이름이면 걷기가 입력 행의 키를 이 단계로 바꿔 잇는다.
         # 조회 범위만 이은 컴포넌트 클래스가 진입에서 닿는 멤버 파일까지(⑳b — 측정 #36 걷기: 변환은 컴포넌트의 부모 파일에 있었다). 비교 범위는 안 넓힌다.
         if any(m.sources for m in merges):
-            extra = [p for cid in linked_ids for p in self._member_files(cid) if p in snap]
-            steps, at = self._column_rename(snap, list(dict.fromkeys([*files, *extra])))
+            steps, at = self._column_rename(snap, list(texts))
             if steps:
                 merges = [m.model_copy(update={"rename": steps, "rename_at": at}) if m.sources else m for m in merges]
         # 코드가 읽는 필드(R3-5z ⑧) — 이름이 범위 파일에 리터럴로 든 것(`r["f"]`·`get("f")`·`df["f"]`). 속성 접근(`df.f`)은 못 본다.
@@ -1246,6 +1663,18 @@ class DeployedCode(DeployedCodePort):
                         table.setdefault(r.name, set()).add(sid)
             self._readers[repo] = table
         return self._readers[repo]
+
+    def _read_lines(self, repo: str, scope: set[str]) -> dict[tuple[str, int], tuple[str, ...]]:
+        """범위 파일의 인덱스 읽기 자원 참조 — `(파일, 줄) → (<종류>:<이름>, …)`(R3-5z ㉟). 그 줄을 품은 식이 그 자원에서 온 값이다."""
+        out: dict[tuple[str, int], tuple[str, ...]] = {}
+        for s in self._index.symbols:
+            if s.repo != repo or s.file not in scope:
+                continue
+            for r in s.resources:
+                tok = f"{r.kind}:{r.name}"
+                if r.direction == "reads" and tok not in out.get((s.file, r.line), ()):
+                    out[(s.file, r.line)] = (*out.get((s.file, r.line), ()), tok)
+        return out
 
     def _member_files(self, sid: int) -> list[str]:
         """그 클래스 파일과 진입에서 닿는 부모 메서드 파일 — 클래스마다 한 번(`reachable_members`는 부모 메서드마다 엣지를 훑는다)."""

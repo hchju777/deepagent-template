@@ -208,6 +208,15 @@ class MergeHit(StrictModel):
     # snake로 바꾼 뒤 snake 이름을 읽는데 원천 메시지 필드는 camel이다). F의 본문이 그 둘로만 이뤄졌을 때만 있다. `rename_at`은 `F(<파일>:L<n>)`(그 대입 자리).
     rename: list[tuple[str, ...]] = []
     rename_at: str = ""
+    # 두 피연산자가 온 곳(R3-5z ㉟ — 재생 판 #45: 짝 세기가 키 필드 이름을 가진 첫 읽은 입력을 골라 같은 이름 필드를 가진 다른 입력을 셌다). `<종류>:<이름>`은 인덱스의
+    # 읽기 자원, `param:<함수>.<인자>`는 클래스가 받는 값(메시지). 비었으면 코드에서 못 따라갔다 — 걷기가 그 쪽 입력을 못 정한다.
+    left_from: list[str] = []
+    right_from: list[str] = []
+    # 키 열 → 그 열을 만든 자리(`sources`)에서 입력 필드를 읽는 프레임이 온 곳.
+    source_from: dict[str, list[str]] = {}
+    # 병합 전 NA로 바꾸기 `(left|right, 열|"", value|regex, 리터럴, <파일>:L<n>)` — 그 쪽 피연산자의 길에서 만난 `replace(…, NA)`. 걷기가 공백끼리 짝을 이것으로 정한다
+    # (pandas 병합은 null 키끼리만 짝이고 빈 문자열은 값이다).
+    nulls: list[tuple[str, str, str, str, str]] = []
 
 
 class FilterScan(StrictModel):

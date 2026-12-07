@@ -2056,3 +2056,163 @@ async def test_message_keys는_그_키를_싣는_명령의_토픽_줄을_주고_
     assert got.topic_lines == ["proc/cleanup.py:L6", "proc/cleanup.py:L7"]
     assert got.hits == [] and got.problem == ""                         # 읽는 클래스(Reader)를 안다 — 범위 밖 elsewhere.py로 안 넓힌다
     assert (await code.message_keys("t.load", ["loader"], "Cleanup", at=("proc/cleanup.py:L17",), service="sink")).topic_lines is None
+
+
+# ── R3-5z ㉟ — 병합 피연산자의 출처(재생 판 #45) ──
+
+def line_merge_source() -> str:
+    """c-8 모양 — 병합 L54·L60·L184, 키를 만든 자리 L154. 원천 메시지 행은 진입 메서드의 인자, 기준표·달력은 redis 키. 원천은 병합 전에 빈 문자열만 NA로 바꾸고
+    달력은 코드 열의 빈 문자열만 바꾼다."""
+    head = ['"""라인 병합 — 원천 메시지 행을 기준표·달력과 잇는다."""', "import json", "", "import numpy as np", "import pandas as pd", "", "",
+            "class LineMerger:",
+            "    def handle(self, records):",
+            "        src = pd.DataFrame(records)",
+            '        src = src.replace("", np.nan)',
+            "        master = self._master()",
+            "        cal = self._calendar()",
+            "        lines = self._lines(src)",
+            "        return self._join(master, lines, cal)"]
+    body = {40: "    def _join(self, master, lines, cal):",
+            41: '        groups = master[["wg_code", "wg_name"]]',
+            54: '        joined = master.merge(lines, left_on="code", right_on="line_key", how="left")',
+            60: '        out = lines.merge(groups, left_on="wg", right_on="wg_code", how="outer").fillna("-")',
+            61: "        days = self._days(lines, cal)",
+            62: "        return joined, out, days",
+            120: "    def _master(self):",
+            121: '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["master"]) or "[]"))',
+            130: "    def _calendar(self):",
+            131: '        raw = self.redis.get(self.cfg["redis_key"]["calendar"])',
+            132: '        return pd.DataFrame(json.loads(raw or "[]"))',
+            150: "    def _lines(self, df):",
+            151: "        rows = []",
+            152: '        for r in df.to_dict("records"):',
+            153: "            rows.append({",
+            154: '                "line_key": r.get("line_cd"), "wg": r.get("wg_code")})',
+            155: "        return pd.DataFrame(rows)",
+            180: "    def _days(self, lines, cal):",
+            181: '        cal = cal.replace({"code": {"": None}})',
+            184: '        return lines.merge(cal, left_on="line_key", right_on="code", how="inner")'}
+    return "\n".join(head + [body.get(n, "") for n in range(len(head) + 1, max(body) + 1)]) + "\n"
+
+
+LM = "wk/line_merge.py"
+LM_READS = {(LM, 121): ("rediskey:ref:master",), (LM, 131): ("rediskey:cal:days",)}
+
+
+def test_merge_flows는_c8_모양에서_두_피연산자를_메서드_반환_함수_인자_반복_변수를_거슬러_자원과_받는_값까지_잇는다():
+    """재생 판 #45: 짝 세기가 키 필드 이름을 가진 첫 읽은 입력을 골라 L54의 원천 키를 같은 이름 필드를 가진 달력 키에서 셌고, L184의 상대를 기준표로 적었다. 병합 호출의
+    두 피연산자를 AST로 거슬러 — 대입·`self.<메서드>()`의 return(인자를 이어서)·함수 인자(범위 안 호출 자리, 없으면 클래스가 받는 값)·for 변수의 반복 대상·`append` —
+    닿은 식의 줄에 있는 인덱스 자원 참조를 출처로. 병합 전 NA 바꾸기(`replace(…, NA)`)도 길에서 줍는다."""
+    from src.infrastructure.deployed_code import merge_flows
+
+    flows = merge_flows({LM: line_merge_source()}, LM_READS, [LM])
+    assert sorted(flows) == [(LM, 54), (LM, 60), (LM, 184)]
+    left, right = flows[(LM, 54)]
+    assert left.origins == ("rediskey:ref:master",) and right.origins == ("param:handle.records",)
+    assert (LM, 154) in right.lines and (LM, 154) not in left.lines                                      # 키를 만든 자리는 오른쪽 길에 있다
+    assert right.nulls == (("", "value", "", f"{LM}:L11"),) and left.nulls == ()
+    left, right = flows[(LM, 60)]
+    assert left.origins == ("param:handle.records",) and right.origins == ("rediskey:ref:master",)       # 열 고르기(`master[[…]]`)를 거쳐도 기준표
+    left, right = flows[(LM, 184)]
+    assert left.origins == ("param:handle.records",) and right.origins == ("rediskey:cal:days",)         # 상대는 달력 키로 만든 프레임
+    assert right.nulls == (("code", "value", "", f"{LM}:L181"),)                                         # 사전 꼴은 그 열 한정
+
+
+def test_source_flows는_키를_만든_자리의_프레임을_for_컴프리헨션_lambda_변수의_반복_대상으로_거슬러_간다():
+    from src.infrastructure.deployed_code import source_flows
+
+    got = source_flows({LM: line_merge_source()}, LM_READS, [("line_key", "line_cd", LM, 154), ("wg", "wg_code", LM, 154)])
+    assert got[("line_key", LM, 154)].origins == ("param:handle.records",)
+    assert got[("wg", LM, 154)].nulls == (("", "value", "", f"{LM}:L11"),)
+    text = ("import pandas as pd\n\n\nclass P:\n    def run(self, rows):\n"
+            '        a = pd.DataFrame([{"k": e.get("kf")} for e in self.redis.hgetall(self.cfg["redis_key"]["feed"])])\n'
+            '        b = pd.DataFrame(rows).apply(lambda r: {"k": r["kf"]}, axis=1)\n'
+            '        c = {"k": rows.get("kf")}\n')
+    reads = {("p.py", 6): ("rediskey:feed",)}
+    got = source_flows({"p.py": text}, reads, [("k", "kf", "p.py", 6), ("k", "kf", "p.py", 7), ("k", "kf", "p.py", 8), ("k", "kf", "p.py", 99)])
+    assert got[("k", "p.py", 6)].origins == ("rediskey:feed",)                                          # 컴프리헨션 변수 → 반복 대상(읽기 호출)
+    assert got[("k", "p.py", 7)].origins == ("param:run.rows",)                                          # lambda 인자 → 그 lambda를 받는 호출의 받는 쪽
+    assert got[("k", "p.py", 8)].origins == ("param:run.rows",)
+    assert got[("k", "p.py", 99)].origins == ()                                                          # 자리를 못 찾으면 빈 흐름
+
+
+def test_merge_flows는_읽기_호출의_받는_쪽과_키를_출처로_안_세고_호출_자리가_출처를_못_대면_받는_값이다():
+    """`redis.get(cfg[…])`의 `redis`·`cfg`가 진입 메서드의 인자여도 그것은 접속 객체와 키다 — 출처는 그 읽기의 자원 참조뿐이다(인자 표지가 섞이면 걷기가 메시지 입력을
+    후보로 더해 같은 이름 필드에서 여럿이 된다). 키를 변수로 받아도 그 변수의 대입 줄의 자원 참조를 줍는다. 설정 꼴 식(`cfg[…]`)과 키워드 인자는 키 자리다. 한 줄
+    병합에서 한쪽이 읽는 자원을 다른 쪽이 줍지 않는다. 같은 메서드를 두 번 부르면 부른 자리의 인자를 잇는다. 범위 안 호출 자리를 따라가도 출처가 없으면 그 인자가
+    받는 값이다."""
+    from src.infrastructure.deployed_code import merge_flows
+
+    text = ("import json\nimport pandas as pd\nfrom feed import load_rows\n\n\n"
+            "class Base:\n    def loop(self):\n        for msg in self.consumer:\n            self.handle(self.cfg, self.redis, msg.value, self.names)\n\n\n"
+            "class P(Base):\n    def handle(self, cfg, redis, rows, names):\n"
+            '        key = cfg["redis_key"]["ref"]\n'
+            "        doc = json.loads(redis.get(key))\n"
+            '        ref = pd.DataFrame(doc.get("codes", []), columns=names)\n'
+            '        left = pd.merge(pd.DataFrame(rows), ref, left_on="a", right_on="b")\n'
+            '        other = pd.merge(left=ref, right=pd.DataFrame(rows), on="b")\n'
+            '        ghost = self.unknown.merge(ref, on="b")\n'
+            '        inline = pd.DataFrame(rows).merge(pd.DataFrame(json.loads(redis.get(cfg["redis_key"]["ref"]))), on="b")\n'
+            '        extra = pd.DataFrame(load_rows(cfg["redis_key"]["feed"])).merge(ref, on="b")\n'
+            "        a = self._frame(rows)\n"
+            "        b = self._frame(ref)\n"
+            '        both = a.merge(b, on="b")\n'
+            "\n    def _frame(self, x):\n        return pd.DataFrame(x)\n"
+            "\n    def other(self, redis, slot):\n        return pd.DataFrame(json.loads(redis.get(slot))).merge(self.ref_df, on=\"b\")\n")
+    reads = {("p.py", 14): ("rediskey:ref",), ("p.py", 20): ("rediskey:ref",), ("p.py", 21): ("rediskey:feed",)}
+    flows = {line: (left.origins, right.origins) for (_, line), (left, right) in merge_flows({"p.py": text}, reads, ["p.py"]).items()}
+    assert flows[17] == (("param:handle.rows",), ("rediskey:ref",))                                     # `doc.get("codes", [])`는 사전 읽기, `columns=`는 키 자리
+    assert flows[18] == (("rediskey:ref",), ("param:handle.rows",))                                     # 키워드 left=·right=
+    assert flows[19] == ((), ("rediskey:ref",))                                                         # 따라갈 수 없으면 비었다(걷기가 못 정한다)
+    assert flows[20] == (("param:handle.rows",), ("rediskey:ref",))                                     # 한 줄 병합 — 오른쪽이 읽는 자원은 오른쪽 것
+    assert flows[21] == (("rediskey:feed",), ("rediskey:ref",))                                         # 설정 꼴 식의 자원 참조(읽기 동사가 없어도)
+    assert flows[24] == (("param:handle.rows",), ("rediskey:ref",))                                     # 부른 자리마다 그 인자
+    assert flows[30] == ((), ())                                                                         # 읽기의 키 인자는 받는 값이 아니다
+
+
+def test_na_rules는_replace가_NA로_바꾸는_값_정규식_사전_열_한정을_읽고_NA가_아니면_없다():
+    import ast
+
+    from src.infrastructure.deployed_code import na_rules
+
+    def rules(src):
+        return na_rules(ast.parse(src).body[0].value)
+    assert rules('df.replace("", np.nan)') == [("", "value", "")]
+    assert rules('df.replace(["", " "], pd.NA)') == [("", "value", ""), ("", "value", " ")]
+    assert rules('df.replace({"": None, "-": "x"})') == [("", "value", "")]
+    assert rules('df.replace({"code": {"": None}})') == [("code", "value", "")]
+    assert rules('df.replace(r"^\\s*$", np.nan, regex=True)') == [("", "regex", "^\\s*$")]
+    assert rules('df.replace(regex=r"^\\s*$", value=float("nan"))') == [("", "regex", "^\\s*$")]
+    assert rules('df["ws"].replace("", numpy.nan)') == [("ws", "value", "")]
+    assert rules('df.replace("", "-")') == [] and rules('df.replace("", fill)') == [] and rules('df.fillna("")') == [] and rules("name.replace") == []
+
+
+async def test_filter_lines의_병합식에는_쪽마다_출처와_NA_바꾸기_키_열마다_프레임_출처가_붙고_피연산자로_안_흐르는_sources는_빠진다(clock):
+    """R3-5z ㉟: 병합식 조회가 범위(클래스·진입에서 닿는 부모 멤버·이은 컴포넌트 파일)의 AST로 두 피연산자와 키를 만든 프레임을 거슬러 인덱스의 읽기 자원 참조까지 잇는다.
+    `sources`는 그 쪽 피연산자의 길에 있는 자리만 — 이름만 같은 다른 프레임에서 만든 열은 그 병합의 것이 아니다."""
+    from src.domain.envelope import ProbeResult
+    from src.infrastructure.deployed_code import DeployedCode
+    from src.knowledge import index as ix
+    from src.knowledge.flow import Name
+    from src.knowledge.schema import Deployment, Service, Topology
+
+    files = {"wk/__init__.py": "", LM: line_merge_source() + ('\n\nclass Elsewhere:\n    def run(self, rows):\n'
+                                                              '        return pd.DataFrame([{"line_key": r.get("cal_line")} for r in rows])\n')}
+
+    class Reader:
+        async def snapshot(self, repo, commit):
+            return ProbeResult.succeeded(dict(files), source="s", clock=clock)
+
+    code = DeployedCode(Reader(), Topology(services={"processor": Service(repo="dt-proc", role="가공한다")}), Deployment(), gbm="mx", fct="gumi", clock=clock)
+    code.attach_index(await ix.build_index({"dt-proc": _repo_src(files)}, names=[Name("rediskey", "ref:master", "redis_key.master"),
+                                                                                 Name("rediskey", "cal:days", "redis_key.calendar")],
+                                           commits={"dt-proc": "c2"}))
+    scan = await code.filter_lines("LineMerger")
+    by = {m.line: m for m in scan.merges}
+    assert sorted(by) == [54, 60, 184]
+    m = by[54]
+    assert (m.left_from, m.right_from) == (["rediskey:ref:master"], ["param:handle.records"])
+    assert m.sources == [("line_key", "line_cd", LM, 154)] and m.source_from == {"line_key": ["param:handle.records"]}
+    assert m.nulls == [("right", "", "value", "", f"{LM}:L11")]
+    assert (by[184].right_from, by[184].nulls) == (["rediskey:cal:days"], [("left", "", "value", "", f"{LM}:L11"), ("right", "code", "value", "", f"{LM}:L181")])
+    assert by[60].sources == [("wg", "wg_code", LM, 154)] and by[60].right_from == ["rediskey:ref:master"]
