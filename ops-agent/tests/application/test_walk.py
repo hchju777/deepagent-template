@@ -1912,6 +1912,88 @@ def test_병합_키를_만든_필드가_입력_행에_없으면_컬럼_이름_�
     assert renamed_by(steps, "alarmCode") == "alarm_code" and renamed_by(steps, 3) is None and renamed_by([("sub", "(", "")], "x") is None
 
 
+# ── R3-5z ㉝ — 병합 짝을 센다(실접속 판 #33 2-b c-8) ──
+
+def test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다():
+    """실접속 판 #33 2-b c-8: 원천 필드는 대부분 공백이고 값 있는 행은 기준표에 없는 한 값이라 병합 짝이 0인데, 키를 코드에서 입력 필드로 만들어 `join_check`·
+    `join_unmatched`가 이름으로 못 찾았다. 키 열이 `sources`로 입력 필드에 이어지면 그 필드(없으면 이름 변환을 거친 이름)로, 상대는 같은 자리의 상대 키를 가진 다른
+    입력으로 센다. 필드가 없는 행은 공백이다(`df.get`). 짝 0은 있는 값이 0이고 공백 행이 상대 공백과 짝이 될 수 없을 때."""
+    from src.application.walk import join_pairs
+    from src.domain.case import MergeHit
+
+    steps = [("sub", "(.)([A-Z][a-z]+)", "\\1_\\2"), ("sub", "([a-z0-9])([A-Z])", "\\1_\\2"), ("lower",)]
+    merge = MergeHit(path="m.py", line=15, text="", left=["wg"], right=["code"], how="outer", chained=("fillna", "-"),
+                     sources=[("wg", "ws_code", "m.py", 14)], rename=steps, rename_at="to_snake(t.py:L5)")
+    events = [{"wsCode": ""}] * 3 + [{"wsCode": "ZZ9"}, {"wsCode": "ZZ9"}, {"id": 9}]
+    ref = [{"code": "A1"}, {"code": "B2"}]
+    inputs = [("feed:events:L1", "e1", events), ("feed:ref", "e2", ref)]
+    [got] = join_pairs([merge], inputs)
+    assert got.fact == ("m.py:L15(outer) 키 wg ← 입력 필드 ws_code(m.py:L14): feed:events:L1 6행 중 키 공백 4 · feed:ref.code에 있는 값 0행 · 없는 값 2행(예: 'ZZ9')"
+                        " — 입력 필드 wsCode가 to_snake(t.py:L5) 뒤 ws_code")
+    assert got.unpaired and got.merge is merge
+    some = join_pairs([merge], [("feed:events:L1", "e1", events + [{"wsCode": "A1"}]), ("feed:ref", "e2", ref)])[0]
+    assert "feed:ref.code에 있는 값 1행(예: 'A1') · 없는 값 2행(예: 'ZZ9')" in some.fact and not some.unpaired
+    assert not join_pairs([merge], [("feed:events:L1", "e1", events), ("feed:ref", "e2", ref + [{"code": ""}])])[0].unpaired   # 공백끼리 짝이 된다
+    plain = join_pairs([merge], [("feed:events:L1", "e1", [{"ws_code": "ZZ9"}]), ("feed:ref", "e2", ref)])[0]
+    assert plain.fact.endswith("1행 중 키 공백 0 · feed:ref.code에 있는 값 0행 · 없는 값 1행(예: 'ZZ9')")                    # 이름 그대로면 꼬리 없음
+    # 상대 키를 가진 **다른** 입력이 없거나, 키를 입력 필드로 만든 자리가 없거나, 입력에 그 필드가 없으면 세지 않는다 — 그때는 `join_unmatched`의 주가 말한다
+    assert join_pairs([merge], [inputs[0]]) == [] and join_pairs([merge], [("both", "e1", events + ref)]) == []
+    assert join_pairs([merge.model_copy(update={"sources": []})], inputs) == []
+    assert join_pairs([merge], [("x", "e1", [{"id": 1}]), ("feed:ref", "e2", ref)]) == []
+    many = join_pairs([merge], [("e", "e1", [{"ws_code": f"Z{i}"} for i in range(5)]), ("feed:ref", "e2", ref)])[0]
+    assert "없는 값 5행(예: 'Z0', 'Z1', 'Z2', …)" in many.fact                                                                    # 예시는 셋까지
+    # 상대 키도 입력 필드로 만들었으면 그 필드에서 읽는다
+    both = merge.model_copy(update={"sources": [("wg", "ws_code", "m.py", 14), ("code", "codeNo", "m.py", 12)], "rename": []})
+    [two, _] = join_pairs([both], [("e", "e1", [{"ws_code": "A1"}]), ("r", "e2", [{"codeNo": "A1"}])])
+    assert "r.code에 있는 값 1행(예: 'A1')" in two.fact
+
+
+async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다():
+    """실접속 판 #33 2-b c-8: ⑱의 채움 사실은 입력 필드가 모든 행에 같은 값일 때만 서서, 대부분 공백 + 기준표에 없는 값 하나인 원천에서는 멈춤이 `입력이 다 정상`뿐이었고
+    판정이 병합 뒤 채움을 결함으로 읽었다. 짝은 사실 줄로(이미 읽은 입력으로 — 읽기 수 밖), 짝 0이고 채움값이 이어 온 나쁜 단일값과 같으면 멈춤 꼬리 + `Walk.unpaired`.
+    홉·다음 칸은 그대로, 센 병합의 `겹침을 못 센다` 주는 빠진다. ⑱이 서면 그것이 먼저다."""
+    from src.domain.case import MergeHit
+
+    rows = [{"code": f"A{i}", "wg": "-", "lvl": "x"} for i in range(3)]
+
+    def table(events):
+        return {("code.resources", "W0"): _res("W0", [("in:{line}", "rediskey")]),
+                ("redis.get", "in:L1"): {"type": "string", "value": json.dumps({"record": rows, "metadata": {"event_type": "W1"}})},
+                ("code.resources", "W1"): _res("W1", [("src:{line}", "rediskey"), ("ref", "rediskey")]),
+                ("redis.get", "src:L1"): {"type": "string", "value": json.dumps(events)},
+                ("redis.get", "ref"): {"type": "string", "value": json.dumps({"codes": [{"code": "B1"}, {"code": "B2"}]})}}
+    merge = MergeHit(path="w1.py", line=5, text="a.merge(b, left_on='code', right_on='ws', how='outer').fillna('-')", left=["code"], right=["ws"],
+                     how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
+    both = (("lvl", "x"), ("wg", "-"))
+
+    async def walked(merges, events):
+        lookup = _Lookup({("W0", both): FilterScan(hits=[HIT], checked=["wg", "lvl"], files=["w0.py", "proc/job.py"]),
+                          ("W1", (("wg", "-"),)): FilterScan(files=["w1.py"], merges=merges)})
+        runner = _Reads(table(events))
+        walk = (await run_walk(_state(), runner=runner, classes=frozenset({"W0", "W1"}), class_services={"W0": ("a",), "W1": ("a",)},
+                               lookup=lookup, clock=lambda: T0))["walk"]
+        return walk, runner
+
+    mostly_blank = [{"id": i, "wsCode": ""} for i in range(3)] + [{"id": 3, "wsCode": "ZZ9"}]
+    walk, runner = await walked([merge], mostly_blank)
+    base = "w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): src:L1 4행 중 키 공백 3 · ref.code에 있는 값 0행 · 없는 값 1행(예: 'ZZ9')"
+    tail = f"병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: {base}"
+    assert walk.stopped == f"입력이 다 정상 — W1 · {tail} (단일값이 든 비교식 proc/job.py:L50)"
+    assert walk.unpaired == tail and walk.fill == "" and f"W1: 병합 짝 {base}" in walk.facts
+    assert not any("겹침을 못 센다" in n for n in walk.notes)
+    plain, plain_runner = await walked([], mostly_blank)
+    assert walk.hops == plain.hops and walk.rungs == plain.rungs and walk.reads == plain.reads and runner.ran == plain_runner.ran   # 읽기는 그대로
+    # 채움값이 이어 온 값과 다르거나 짝이 하나라도 있으면 멈춤은 전처럼 — 짝 사실 줄만
+    for merges, events, fact in (([merge.model_copy(update={"chained": ("fillna", "?")})], mostly_blank, f"W1: 병합 짝 {base}"),
+                                 ([merge], mostly_blank + [{"id": 4, "wsCode": "B1"}], "W1: 병합 짝 w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): src:L1 5행 중 "
+                                                                                       "키 공백 3 · ref.code에 있는 값 1행(예: 'B1') · 없는 값 1행(예: 'ZZ9')")):
+        other, _ = await walked(merges, events)
+        assert other.stopped == "입력이 다 정상 — W1 (단일값이 든 비교식 proc/job.py:L50)" and other.unpaired == "" and fact in other.facts
+    # 입력 필드가 모든 행에 같은 값이면 ⑱의 채움 사실이 먼저다
+    blank, _ = await walked([merge], [{"id": i, "wsCode": ""} for i in range(4)])
+    assert blank.fill.startswith("병합 뒤 fillna('-')가 이어 온 단일값") and blank.unpaired == "" and "병합 짝 0" not in blank.stopped
+
+
 # ── R3-5z ㉑ — 쓰기 경로는 그 키를 싣는 명령의 토픽 줄만(측정 #35 후속 2) ──
 
 async def test_받는_쪽이_키를_선언하지_않으면_쓰기_경로는_그_키를_싣는_명령의_토픽_줄에_없는_토픽_출력을_건너뛴다():

@@ -2668,7 +2668,7 @@ CASES += [
  ("다 밟은 사다리가 마지막 칸이 아니라 첫 칸에서 잇는다", B, "        hop = (rungs[-1].action, dict(rungs[-1].params))", "        hop = (rungs[0].action, dict(rungs[0].params))", ["tests/application/test_briefing.py::test_예시는_걷기의_아직_안_낸_칸을_셋까지_한_라운드에_묶는다"]),
  ("둘째 칸을 안 고정한다", ND, "    return [(r.action, dict(r.params)) for r in walk.rungs\n", "    return [(r.action, dict(r.params)) for r in walk.rungs[:1]\n", [WHOP_T]),
  ("대기 태스크를 낸 칸으로 센다", ND, "    ran = {_query(t) for t in state.plan_tasks if t.action and t.status != \"pending\"}", "    ran = {_query(t) for t in state.plan_tasks if t.action}", [WHOP_T]),
- ("stop_at을 안 적는다", WK, "stopped=stopped, stop_at=ev, rungs=rungs,\n                         notes=notes, facts=facts, fill=fill)", "stopped=stopped, rungs=rungs,\n                         notes=notes, facts=facts, fill=fill)", [DEEP_T, WALK_T]),
+ ("stop_at을 안 적는다", WK, "stopped=stopped, stop_at=ev, rungs=rungs,\n                         notes=notes, facts=facts, fill=fill, unpaired=unpaired)", "stopped=stopped, rungs=rungs,\n                         notes=notes, facts=facts, fill=fill, unpaired=unpaired)", [DEEP_T, WALK_T]),
  ("상한 멈춤의 칸을 안 낸다", WK, "    elif nxt is not None:\n        rungs.append(Rung(action=nxt[0], params=nxt[1], evidence=nxt_ev))", "    elif False:\n        rungs.append(Rung(action=nxt[0], params=nxt[1], evidence=nxt_ev))", [CAP_T]),
  ("리터럴 칸이 첫 칸이 아니다", WK, "            rungs = [head] + [r for r in rungs if r != head]", "            rungs = [r for r in rungs if r != head] + [head]", [LIT_NEXT_T]),
  ("walked로 입구 읽기 줄을 안 센다", IM, "    walked = [t for t in state.plan_tasks if t.walked and t.status == \"ok\"]", "    walked = []", [WBRIEF_T]),
@@ -3172,7 +3172,7 @@ UNMATCHED_T = "tests/application/test_walk.py::test_병합식의_키_필드를_�
 CASES += [
  ("inner 아닌 병합의 겹침 0도 나쁨으로 본다", WK, "                if merge.how != \"inner\":", "                if False:", [NONINNER_T]),
  ("inner 아닌 겹침 0의 주를 안 남긴다", WK, "                    remember(f\"{writer}: {note} — {merge.how} {JOIN_NOTE_MARKS[0]} ({merge.path}:L{merge.line})\")", "                    pass", [NONINNER_T]),
- ("키 필드 없는 병합식의 주를 안 남긴다", WK, "            if read_inputs:\n                # 키 필드를 가진 입력 행이 없는 병합식", "            if False:\n                # 키 필드를 가진 입력 행이 없는 병합식", [UNMATCHED_T]),
+ ("키 필드 없는 병합식의 주를 안 남긴다", WK, "                for merge, why in join_unmatched(merges, read_inputs):\n                    if id(merge) not in counted:\n", "                for merge, why in []:\n                    if id(merge) not in counted:\n", [UNMATCHED_T]),
  ("키 필드가 없는 쪽을 안 가른다", WK, "            side = \"양쪽\" if not lefts and not rights else \"왼쪽\" if not lefts else \"오른쪽\"", "            side = \"양쪽\"", [UNMATCHED_T]),
 ]
 
@@ -4002,7 +4002,7 @@ CASES += [
  ('멈춘 클래스 입력의 빈 행을 안 센다', WK, '{sum(1 for r in rows_ if _blank(r.get(hit.field)))}/{len(rows_)}', '{len(rows_)}/{len(rows_)}', ['tests/application/test_walk.py::test_단일값이_든_비교식이_있으면_그_입력을_그대로_견준_통과_수와_빈_행_수와_멈춘_클래스_입력의_그_필드_빈_행을_걷기_주에_적는다']),
  ('멈춘 클래스 입력에 그 필드가 없다는 사실이 없다', WK, 'if parts else f" · 멈춘 {up.writer}의 입력에 {hit.field} 필드가 없다"', 'if parts else ""', ['tests/application/test_walk.py::test_단일값이_든_비교식이_있으면_그_입력을_그대로_견준_통과_수와_빈_행_수와_멈춘_클래스_입력의_그_필드_빈_행을_걷기_주에_적는다', 'tests/test_board_walk.py::test_c2형_단일값_사슬은_비교식_줄을_사실로_적고_원천_클래스의_입력이_다_정상이면_멈추며_뒤_칸은_나쁜_필드가_든_컴포넌트가_먼저다']),
  ('클래스가 읽은 입력을 안 남긴다', WK, '        inputs_at[came_from] = [(e[0], e[1], e[2]) for e in read_inputs]\n', '', ['tests/application/test_walk.py::test_단일값이_든_비교식이_있으면_그_입력을_그대로_견준_통과_수와_빈_행_수와_멈춘_클래스_입력의_그_필드_빈_행을_걷기_주에_적는다', 'tests/test_board_walk.py::test_c2형_단일값_사슬은_비교식_줄을_사실로_적고_원천_클래스의_입력이_다_정상이면_멈추며_뒤_칸은_나쁜_필드가_든_컴포넌트가_먼저다']),
- ('걷기가 사실 줄을 안 싣는다', WK, '                         notes=notes, facts=facts, fill=fill)}', '                         notes=notes, fill=fill)}', ['tests/application/test_walk.py::test_단일값이_든_비교식이_있으면_그_입력을_그대로_견준_통과_수와_빈_행_수와_멈춘_클래스_입력의_그_필드_빈_행을_걷기_주에_적는다', 'tests/test_board_walk.py::test_c2형_단일값_사슬은_비교식_줄을_사실로_적고_원천_클래스의_입력이_다_정상이면_멈추며_뒤_칸은_나쁜_필드가_든_컴포넌트가_먼저다']),
+ ('걷기가 사실 줄을 안 싣는다', WK, '                         notes=notes, facts=facts, fill=fill, unpaired=unpaired)}', '                         notes=notes, fill=fill, unpaired=unpaired)}', ['tests/application/test_walk.py::test_단일값이_든_비교식이_있으면_그_입력을_그대로_견준_통과_수와_빈_행_수와_멈춘_클래스_입력의_그_필드_빈_행을_걷기_주에_적는다', 'tests/test_board_walk.py::test_c2형_단일값_사슬은_비교식_줄을_사실로_적고_원천_클래스의_입력이_다_정상이면_멈추며_뒤_칸은_나쁜_필드가_든_컴포넌트가_먼저다']),
  ('걷기 표가 사실 줄을 안 찍는다', CS, '                + [f"  주: {fact}" for fact in self.facts])', '                )', ['tests/application/test_walk.py::test_단일값이_든_비교식이_있으면_그_입력을_그대로_견준_통과_수와_빈_행_수와_멈춘_클래스_입력의_그_필드_빈_행을_걷기_주에_적는다', 'tests/test_board_walk.py::test_c2형_단일값_사슬은_비교식_줄을_사실로_적고_원천_클래스의_입력이_다_정상이면_멈추며_뒤_칸은_나쁜_필드가_든_컴포넌트가_먼저다']),
  ('검증 사실 줄에 걷기 사실이 없다', ND, '    told = f" · 걷기 사실: {\' / \'.join(walk.facts)}" if walk is not None and walk.facts else ""', '    told = ""', ['tests/application/test_verdict.py::test_검증_사실_줄은_걷기_사실을_꼬리에_싣는다']),
  ('걷기 사실끼리 가르는 표가 다르다', ND, "{' / '.join(walk.facts)}", "{' · '.join(walk.facts)}", ['tests/application/test_verdict.py::test_검증_사실_줄은_걷기_사실을_꼬리에_싣는다']),
@@ -4343,15 +4343,15 @@ CASES += [
 # ── 12a-R3-5z ㉙ — 채움값 입력 탓 다시 묻기: Walk.fill(멈춘 클래스의 채움 사실), 최상위가 멈춘 홉 후보(그 클래스의 서비스)면 verify 문제 ──
 CASES += [
  ('걷기가 채움 사실을 따로 안 담는다', WK, '                fill = source\n', '', ['tests/application/test_walk.py::test_병합_뒤_채움값이_이어_온_나쁜_단일값과_같으면_그_병합_키를_입력_필드까지_잇고_입력에서_단일값이면_멈춤_줄에_적는다']),
- ('걷기가 채움 사실을 Walk에 안 넘긴다', WK, 'notes=notes, facts=facts, fill=fill)}', 'notes=notes, facts=facts)}', ['tests/application/test_walk.py::test_병합_뒤_채움값이_이어_온_나쁜_단일값과_같으면_그_병합_키를_입력_필드까지_잇고_입력에서_단일값이면_멈춤_줄에_적는다']),
+ ('걷기가 채움 사실을 Walk에 안 넘긴다', WK, 'notes=notes, facts=facts, fill=fill, unpaired=unpaired)}', 'notes=notes, facts=facts, unpaired=unpaired)}', ['tests/application/test_walk.py::test_병합_뒤_채움값이_이어_온_나쁜_단일값과_같으면_그_병합_키를_입력_필드까지_잇고_입력에서_단일값이면_멈춤_줄에_적는다']),
  ('채움값의 서비스 탓을 안 묻는다', ND, '            problems += fill_blame_problems(verdict, walk=state.walk, components=deps.components)\n', '', ['tests/application/test_verdict.py::test_verify는_채움값의_서비스_탓이면_한_번_되묻고_입력_쪽으로_고친_답은_지나고_두_번째도_같으면_low로_강등한다']),
- ('채움 사실이 없어도 서비스 탓을 묻는다', ND, '    if walk is None or not walk.fill or verdict.root_cause is None', '    if walk is None or verdict.root_cause is None', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
+ ('채움 사실이 없어도 서비스 탓을 묻는다', ND, '    if walk is None or not (walk.fill or walk.unpaired) or verdict.root_cause is None', '    if walk is None or verdict.root_cause is None', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
  ('external도 채움값 서비스 탓으로 묻는다', ND, '("external", "not_a_defect", "inconclusive", "degraded"):\n        return []\n    stop = next(', '("not_a_defect", "inconclusive", "degraded"):\n        return []\n    stop = next(', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
  ('inconclusive도 채움값 서비스 탓으로 묻는다', ND, '("external", "not_a_defect", "inconclusive", "degraded"):\n        return []\n    stop = next(', '("external", "not_a_defect", "degraded"):\n        return []\n    stop = next(', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
  ('degraded도 채움값 서비스 탓으로 묻는다', ND, '("external", "not_a_defect", "inconclusive", "degraded"):\n        return []\n    stop = next(', '("external", "not_a_defect", "inconclusive"):\n        return []\n    stop = next(', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
  ('입력을 낸 쪽 서비스도 채움값 탓으로 묻는다', ND, '    if component not in components or component not in stop.candidates:\n', '    if component not in components:\n', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
  ('채움값 문제에 채움 사실 대신 멈춤 글을 적는다', ND, '그 클래스의 채움값은 입력 필드에서 왔다: {walk.fill}.', '그 클래스의 채움값은 입력 필드에서 왔다: {walk.stopped}.', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
- ('채움값 문제에 멈춘 클래스 대신 키를 적는다', ND, '걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다', '걷기가 멈춘 클래스 {stop.key}의 서비스다', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
+ ('채움값 문제에 멈춘 클래스 대신 키를 적는다', ND, '걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다 — 그 클래스의 채움값은 입력 필드에서', '걷기가 멈춘 클래스 {stop.key}의 서비스다 — 그 클래스의 채움값은 입력 필드에서', ['tests/application/test_verdict.py::test_채움_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_문제_하나']),
 ]
 # ── 메일 ① — 본문 한도 config(기본 300000), 넘으면 마지막 </tr> 직후에서 자르고 열린 태그를 닫고 보이는 안내 행; 리포트 WRAP은 바깥 표에 한 번, 칸 위 정렬은 행의 valign ──
 MAG = ROOT / "src/infrastructure/mail_agent.py"
@@ -4423,7 +4423,25 @@ CASES += [
  ('걷기 시간 상한을 읽기 15 × 8초보다 짧게 둔다', WK, 'MAX_SECONDS = 120.0\n', 'MAX_SECONDS = 119.0\n', ['tests/application/test_walk.py::test_걷기는_깊이와_읽기_수로_멈추고_시간_상한은_읽기_15건_x_8초의_안전장치다']),
  ('시간 상한의 멈춤 글에 상한 초를 안 적는다', WK, '            return f"{MAX_SECONDS:.0f}초 상한 — {writer}의 {label}부터는 리드가"\n', '            return f"시간 상한 — {writer}의 {label}부터는 리드가"\n', ['tests/application/test_walk.py::test_걷기는_깊이와_읽기_수로_멈추고_시간_상한은_읽기_15건_x_8초의_안전장치다', 'tests/application/test_walk.py::test_걷기의_상한은_깊이_읽기_시간이고_상한에서_멈추면_다음_홉은_그_자리의_resources다', 'tests/application/test_walk.py::test_시간_상한은_메시지_읽기에_쓴_시간을_빼고_잰다']),
 ]
-assert len(CASES) >= 1774, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 12a-R3-5z ㉝ — 병합 짝 세기(키를 입력 필드로 만든 병합 키마다 공백·상대에 있는 값·없는 값, 예시) — 사실 줄, 짝 0 + 채움값 = 이어 온 값이면 멈춤 꼬리·Walk.unpaired, verify 되묻기 (실접속 판 #33 2-b c-8) ──
+CASES += [
+ ('병합 짝을 안 센다', WK, '                paired_at[came_from] = join_pairs(merges, read_inputs)\n', '                paired_at[came_from] = []\n', ['tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('병합 짝 사실 줄을 안 남긴다', WK, '    facts += pair_facts\n', '', ['tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('센 병합의 못 센다 주를 남긴다', WK, '                    if id(merge) not in counted:\n', '                    if True:\n', ['tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('짝 0을 멈춤에 안 적는다', WK, '            elif (watch := watched_at.get(ev)) is not None and (zero :=', '            elif False and (watch := watched_at.get(ev)) is not None and (zero :=', ['tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('채움값이 이어 온 값과 달라도 짝 0을 멈춤에 적는다', WK, '\n                                                                              and p.merge.chained[1] == watch[1]), None)):', '), None)):', ['tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('채움 사실이 서도 짝 0을 겹쳐 적는다', WK, '            elif (watch := watched_at.get(ev)) is not None and (zero :=', '            if (watch := watched_at.get(ev)) is not None and (zero :=', ['tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('짝이 있어도 짝 0으로 본다', WK, '            out.append(Pairs(m, col, fact, not hit and not (blank and any(_blank(v) for v in o_values))))\n', '            out.append(Pairs(m, col, fact, True))\n', ['tests/application/test_walk.py::test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다', 'tests/application/test_walk.py::test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_채움값이_이어_온_값이면_멈춤_꼬리와_unpaired에_적는다']),
+ ('상대에 공백 키가 있어도 짝 0으로 본다', WK, 'not hit and not (blank and any(_blank(v) for v in o_values))', 'not hit', ['tests/application/test_walk.py::test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다']),
+ ('상대 쪽을 같은 입력에서 찾는다', WK, '            theirs = _key_values(m, other, inputs, skip=mine[1]) if mine is not None else None\n', '            theirs = _key_values(m, other, inputs, skip="") if mine is not None else None\n', ['tests/application/test_walk.py::test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다']),
+ ('병합 키를 이름 변환 없이만 찾는다', WK, '        if not any(isinstance(r, dict) and name in r for r in rows) and m.rename:\n            key = next(', '        if False:\n            key = next(', ['tests/application/test_walk.py::test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다']),
+ ('필드 없는 행을 공백으로 안 센다', WK, '            return label, ev, [r.get(key) if isinstance(r, dict) else None for r in rows], where, renamed\n', '            return label, ev, [r.get(key) for r in rows if isinstance(r, dict) and key in r], where, renamed\n', ['tests/application/test_walk.py::test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다']),
+ ('짝 예시를 셋에서 안 자른다', WK, "', '.join(repr(v) for v in shown[:3])", "', '.join(repr(v) for v in shown)", ['tests/application/test_walk.py::test_join_pairs는_입력_필드로_이은_병합_키마다_공백_상대에_있는_값_없는_값을_센다']),
+ ('짝 0 사실이 있어도 되묻지 않는다', ND, '    if walk is None or not (walk.fill or walk.unpaired) or verdict.root_cause', '    if walk is None or not walk.fill or verdict.root_cause', ['tests/application/test_verdict.py::test_병합_짝_0_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_짝_없음의_문제_하나', 'tests/application/test_verdict.py::test_verify는_병합_짝_0의_서비스_탓이면_한_번_되묻고_두_번째도_같으면_low로_강등한다']),
+ ('짝 0도 채움값 단일값 글로 되묻는다', ND, '    if walk.fill:\n        return [f"최상위 {component}는', '    if True:\n        return [f"최상위 {component}는', ['tests/application/test_verdict.py::test_병합_짝_0_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_짝_없음의_문제_하나']),
+ ('짝 0 문제에 멈춘 클래스 대신 키를 적는다', ND, '걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다 — 그 클래스의 채움값은 병합 짝이', '걷기가 멈춘 클래스 {stop.key}의 서비스다 — 그 클래스의 채움값은 병합 짝이', ['tests/application/test_verdict.py::test_병합_짝_0_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_짝_없음의_문제_하나']),
+]
+assert len(CASES) >= 1789, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

@@ -928,6 +928,49 @@ async def test_verify는_채움값의_서비스_탓이면_한_번_되묻고_입�
     assert (await loose["verify"](_state(case, walk=_filled_walk(), verdict=blamed)))["verify_problems"] == []
 
 
+# ── R3-5z ㉝ — 병합 짝 0인데 그 병합을 한 서비스를 탓하면 다시 묻는다(실접속 판 #33 2-b c-8) ──
+
+_UNPAIRED = ("병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: common/merge.py:L15(outer) 키 wg ← 입력 필드 ws_code(common/merge.py:L14): feed:events:L1 25행 중 "
+             "키 공백 24 · feed:ref.code에 있는 값 0행 · 없는 값 1행(예: 'L9')")
+
+
+def _unpaired_problem(component="processor"):
+    return (f"최상위 {component}는 걷기가 멈춘 클래스 Merger의 서비스다 — 그 클래스의 채움값은 병합 짝이 없어서 나왔다: {_UNPAIRED}. 입력의 키가 비었거나 상대 쪽에 없는 값이면"
+            f" 병합이 못 맞는 것은 입력(또는 상대 쪽)의 일이다. {component}가 원인이라면 그 키 값이 상대 쪽에서 짝을 찾아야 했다는 증거를 인용하고, 아니면 그 입력이나 그 입력을"
+            f" 낸 쪽을 원인으로 다시 적어라")
+
+
+def test_병합_짝_0_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_짝_없음의_문제_하나():
+    """실접속 판 #33 2-b c-8: 판정이 병합 뒤 채움을 결함으로 읽어 그 병합을 한 처리기를 logic_bug(high)로 댔다 — 채움값은 짝 없음의 결과다. ㉙과 같은 자리(멈춘 홉의 후보)·
+    같은 되묻기, 글만 짝 없음에 맞게. ⑱의 채움 사실이 있으면 그 글이다."""
+    from src.application.nodes import fill_blame_problems
+
+    services = frozenset({"processor", "batch", "sink", "collector", "api"})
+    walk = _filled_walk(fill="").model_copy(update={"unpaired": _UNPAIRED})
+
+    def check(component="processor", *, kind="logic_bug", on=walk):
+        return fill_blame_problems(verdict(verdict_type=kind, root_cause=cause(component, "t-1.e1")), walk=on, components=services)
+
+    assert check() == [_unpaired_problem()] and check("sink", kind="data_loss") == [_unpaired_problem("sink")]
+    assert check("collector") == [] and check("api") == [] and check("feed.events") == []
+    for kind in ("external", "inconclusive", "degraded"):
+        assert check(kind=kind) == [], kind
+    assert check(on=_filled_walk(fill="")) == []
+    assert check(on=_filled_walk().model_copy(update={"unpaired": _UNPAIRED})) == [_fill_problem()]                    # 둘 다면 ⑱의 글
+
+
+async def test_verify는_병합_짝_0의_서비스_탓이면_한_번_되묻고_두_번째도_같으면_low로_강등한다(case):
+    nodes = make_nodes(deps_for(ScriptedRunner(), components=frozenset({"processor", "batch", "sink", "collector"})))
+    blamed = verdict(verdict_type="logic_bug", root_cause=cause("processor", "t-1.e1"))
+    walk = _filled_walk(fill="").model_copy(update={"unpaired": _UNPAIRED})
+    first = await nodes["verify"](_state(case, walk=walk, verdict=blamed))
+    assert first["verify_problems"] == [_unpaired_problem()] and first["verify_attempts"] == 1
+    second = await nodes["verify"](_state(case, walk=walk, verify_attempts=1, verdict=blamed))
+    got = second["verdict"]
+    assert second["verify_problems"] == [] and got.confidence == "low"
+    assert any(c.startswith("검증 미통과: 최상위 processor는 걷기가 멈춘 클래스 Merger의 서비스다 — 그 클래스의 채움값은 병합 짝이 없어서") for c in got.caveats)
+
+
 # ── R3-5d ⑤ — 결함 아님(not_a_defect)은 걷기가 지킨다 ──
 
 def _nad_state(case, *, stopped="입력이 다 정상 — Proc", extra_hops=(), rungs=None, **over) -> CaseState:

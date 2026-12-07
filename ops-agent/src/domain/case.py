@@ -291,6 +291,9 @@ class Walk(StrictModel):
     # 멈춘 클래스의 채움 사실(R3-5z ⑱의 `fill_source` 글) — 멈춤 글 꼬리에도 있지만 검증이 글을 되읽지 않게 따로 둔다(R3-5z ㉙ — 측정 #37 후속: 채움값이 입력 필드의
     # 한 값에서 왔는데 판정이 그 병합을 한 서비스를 탓했다).
     fill: str = ""
+    # 멈춘 클래스의 병합 짝 0 사실(R3-5z ㉝ — 실접속 판 #33 2-b c-8: 채움값이 짝 없음의 결과인데 판정이 그 병합을 한 서비스를 탓했다) — `fill`과 같은 쓰임, `fill`이
+    # 서면 비어 있다.
+    unpaired: str = ""
 
     def next_hop(self) -> tuple[str, dict] | None:
         return (self.rungs[0].action, dict(self.rungs[0].params)) if self.rungs else None

@@ -1140,7 +1140,7 @@ def fill_blame_problems(verdict: Verdict, *, walk: Walk | None, components: froz
     """걷기가 멈춘 클래스의 채움값이 입력 필드의 한 값에서 왔는데(`Walk.fill`) 최상위가 그 클래스의 서비스면 문제 하나(R3-5z ㉙ — 측정 #37 c-13 r2: 서술은 원천 필드가
     모두 공백이라 쓰고도 그 병합을 한 서비스를 logic_bug(high)로 댔다). 되묻기만이다 — 그 값이 그 필드의 정상 값이라는 증거가 있으면 그 서비스가 맞을 수 있다. 그 클래스의
     서비스는 멈춘 홉의 후보(공유 레포면 그 전부)다. 입력을 낸 쪽·아래쪽 서비스·서비스 아닌 최상위(토픽 이름 등)와 원인 서비스를 안 대는 유형은 안 건드린다."""
-    if walk is None or not walk.fill or verdict.root_cause is None or verdict.verdict_type in ("external", "not_a_defect", "inconclusive", "degraded"):
+    if walk is None or not (walk.fill or walk.unpaired) or verdict.root_cause is None or verdict.verdict_type in ("external", "not_a_defect", "inconclusive", "degraded"):
         return []
     stop = next((h for h in walk.hops if h.evidence_id == walk.stop_at), None)
     if stop is None or not stop.candidates:
@@ -1148,8 +1148,13 @@ def fill_blame_problems(verdict: Verdict, *, walk: Walk | None, components: froz
     component = verdict.root_cause.component
     if component not in components or component not in stop.candidates:
         return []
-    return [f"최상위 {component}는 걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다 — 그 클래스의 채움값은 입력 필드에서 왔다: {walk.fill}. 입력 필드가 전부 한 값이면 "
-            f"병합이 못 맞는 것은 입력의 일이다. {component}가 원인이라면 그 값이 그 필드의 정상 값이라는 증거를 인용하고, 아니면 그 입력이나 그 입력을 낸 쪽을 원인으로 다시 적어라"]
+    if walk.fill:
+        return [f"최상위 {component}는 걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다 — 그 클래스의 채움값은 입력 필드에서 왔다: {walk.fill}. 입력 필드가 전부 한 값이면 "
+                f"병합이 못 맞는 것은 입력의 일이다. {component}가 원인이라면 그 값이 그 필드의 정상 값이라는 증거를 인용하고, 아니면 그 입력이나 그 입력을 낸 쪽을 원인으로 다시 적어라"]
+    # 병합 짝 0(R3-5z ㉝) — 같은 되묻기, 글만 짝 없음에 맞게.
+    return [f"최상위 {component}는 걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다 — 그 클래스의 채움값은 병합 짝이 없어서 나왔다: {walk.unpaired}. 입력의 키가 비었거나 "
+            f"상대 쪽에 없는 값이면 병합이 못 맞는 것은 입력(또는 상대 쪽)의 일이다. {component}가 원인이라면 그 키 값이 상대 쪽에서 짝을 찾아야 했다는 증거를 인용하고, 아니면 그 "
+            f"입력이나 그 입력을 낸 쪽을 원인으로 다시 적어라"]
 
 
 def caveat_emptied(verdict: Verdict, *, walk: Walk | None) -> Verdict:

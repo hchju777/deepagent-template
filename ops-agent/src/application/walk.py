@@ -180,6 +180,63 @@ def fill_source(merges, watch: tuple[str, str] | None, inputs) -> str:
     return ""
 
 
+def _key_values(m, col: str, inputs, *, skip: str = "") -> tuple[str, str, list, str, str] | None:
+    """병합 키 열 하나의 값을 대는 입력 — (라벨, 증거, 행마다 값, 키를 만든 입력 필드 토막, 이름 변환 꼬리). 그 열이 `sources`로 입력 필드에 이어지면 그 필드(입력 행에
+    없으면 `rename`을 거친 이름 — ⑳)에서, 아니면 열 이름 그대로. 그 필드가 없는 행은 None(`df.get`이 비운다). `skip` 증거의 입력은 안 본다 — 상대 쪽은 다른 입력이다."""
+    src = next(((s, p, l) for c, s, p, l in m.sources if c == col), None)
+    name = src[0] if src else col
+    for label, ev, rows, *_ in inputs:
+        if ev == skip or not rows:
+            continue
+        key, renamed = name, ""
+        if not any(isinstance(r, dict) and name in r for r in rows) and m.rename:
+            key = next((k for k in dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r) if renamed_by(m.rename, k) == name), name)
+            renamed = f" — 입력 필드 {key}가 {m.rename_at} 뒤 {name}" if key != name else ""
+        if any(isinstance(r, dict) and key in r for r in rows):
+            where = f" ← 입력 필드 {src[0]}({src[1]}:L{src[2]})" if src else ""
+            return label, ev, [r.get(key) if isinstance(r, dict) else None for r in rows], where, renamed
+    return None
+
+
+class Pairs(NamedTuple):
+    merge: Any
+    col: str
+    fact: str          # `<자리>(<how>) 키 <열> ← 입력 필드 <필드>(<자리>): <입력> n행 중 키 공백 a · <상대>.<키>에 있는 값 b행(예) · 없는 값 c행(예)`
+    unpaired: bool     # 짝 0 — 있는 값 0이고 공백 행이 상대 공백과 짝이 될 수 없다
+
+
+def _examples(values: list) -> str:
+    shown = list(dict.fromkeys(_hashable(v) for v in values))
+    return f"(예: {', '.join(repr(v) for v in shown[:3])}{', …' if len(shown) > 3 else ''})" if shown else ""
+
+
+def join_pairs(merges, inputs) -> list[Pairs]:
+    """병합 짝(R3-5z ㉝ — 실접속 판 #33 2-b c-8: 원천 필드는 대부분 공백이고 값 있는 행은 기준표에 없는 한 값이라 짝이 0이었는데, 키를 코드에서 입력 필드로 만들어
+    `join_check`·`join_unmatched`가 이름으로 못 찾았고 판정은 병합 뒤 채움을 결함으로 읽었다). 키 열이 `sources`로 입력 필드에 이어진 병합 키마다 그 입력 행이 상대 입력의
+    같은 자리 키 값과 짝이 되는지 센다 — 공백 a · 상대에 있는 값 b · 없는 값 c. 이름 그대로 이어지는 키는 그 둘이 이미 본다. 상대 키를 가진 **다른** 입력이 없으면 세지
+    않는다(그때는 `join_unmatched`의 주가 말한다). 키·채움값은 병합식 조회가 코드에서 읽은 것이다 — 이름·값을 박지 않는다. `inputs`는 `(라벨, 증거, 행들, …)`."""
+    out: list[Pairs] = []
+    for m in merges:
+        if len(m.left) != len(m.right):
+            continue
+        for col, *_ in m.sources:
+            other = m.right[m.left.index(col)] if col in m.left else m.left[m.right.index(col)] if col in m.right else None
+            mine = _key_values(m, col, inputs) if other is not None else None
+            theirs = _key_values(m, other, inputs, skip=mine[1]) if mine is not None else None
+            if theirs is None:
+                continue
+            label, _, values, where, renamed = mine
+            o_label, _, o_values, _, _ = theirs
+            keys = {_hashable(v) for v in o_values if not _blank(v)}
+            blank = sum(1 for v in values if _blank(v))
+            hit = [v for v in values if not _blank(v) and _hashable(v) in keys]
+            miss = [v for v in values if not _blank(v) and _hashable(v) not in keys]
+            fact = (f"{m.path}:L{m.line}({m.how}) 키 {col}{where}: {label} {len(values)}행 중 키 공백 {blank} · {o_label}.{other}에 있는 값 {len(hit)}행"
+                    f"{_examples(hit)} · 없는 값 {len(miss)}행{_examples(miss)}{renamed}")
+            out.append(Pairs(m, col, fact, not hit and not (blank and any(_blank(v) for v in o_values))))
+    return out
+
+
 def renamed_by(steps, name) -> str | None:
     """컬럼 이름 변환 단계(R3-5z ⑳)를 이름 하나에 — `re.sub`·`lower`만. 문자열이 아니거나 정규식이 안 읽히면 None."""
     if not isinstance(name, str):
@@ -748,6 +805,8 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
     inputs_at: dict[str, list[tuple[str, str, list]]] = {}                                  # 걸은 가지 — 그 홉의 증거 → 그 클래스가 읽은 입력 (라벨, 증거, 행들)(R3-5z ⑦)
     watched_at: dict[str, tuple[str, str] | None] = {}                                      # 걸은 가지 — 그 홉의 증거 → 이어 온 나쁜 단일값(R3-5z ⑱)
     merges_at: dict[str, list] = {}                                                         # 걸은 가지 — 그 홉의 증거 → 그 클래스 범위의 병합식(R3-5z ⑱)
+    paired_at: dict[str, list[Pairs]] = {}                                                  # 걸은 가지 — 그 홉의 증거 → 그 클래스의 병합 짝(R3-5z ㉝)
+    pair_facts: list[str] = []                                                              # 병합 짝 사실 줄 — 걸은 차례(R3-5z ㉝)
     params_at: dict[str, dict] = {}                                                         # 걸은 가지 — 그 홉의 증거 → 그 클래스의 조회 인자(service·repo)(R3-5z ⑧)
     carried: dict[str, tuple[str, str]] = {}                                                # 아래 홉의 단일값이 그대로 이어진 홉의 증거 → 그 (필드, 값)(R3-5z ⑦)
     # 읽은 키 → (읽기 결과 "ok"·"fail", 값이 댄 쓴 쪽) — 이미 읽은 키를 다른 클래스가 또 나열하면 그 결과를 따르고, 값이 그 클래스를 대면 자기
@@ -1090,9 +1149,14 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                         hops[at] = hops[at].model_copy(update={"service": shown_, "candidates": list(cands_)})
                         frontier += [(w_, b, depth + 1, ev_, None, pointer_of(_unwrap(raw_)) if raw_ is not None else {}) for b in next_branches]
             if read_inputs:
+                # 키를 입력 필드로 만든 병합 키의 짝(R3-5z ㉝) — 이미 읽은 입력으로, 읽기 수 밖. 센 병합은 아래 "못 센다" 주가 틀린 말이라 뺀다.
+                paired_at[came_from] = join_pairs(merges, read_inputs)
+                pair_facts.extend(f"{writer}: 병합 짝 {p.fact}" for p in paired_at[came_from])
+                counted = {id(p.merge) for p in paired_at[came_from]}
                 # 키 필드를 가진 입력 행이 없는 병합식(측정 #18 P0-a의 다른 가능성 — 변환 뒤 이름이 다르면 겹침을 못 센다). 읽은 입력이 없으면 "입력을 모른다"가 말한다.
                 for merge, why in join_unmatched(merges, read_inputs):
-                    remember(f"{writer}: 병합식 {merge.path}:L{merge.line}의 {why} {JOIN_NOTE_MARKS[1]}")
+                    if id(merge) not in counted:
+                        remember(f"{writer}: 병합식 {merge.path}:L{merge.line}의 {why} {JOIN_NOTE_MARKS[1]}")
         # 이 클래스가 실제로 읽은 입력과 못 본 입력 — 멈춘 자리가 이 클래스면 사유가 여기서 나온다. 다음 칸은 읽기가 있었으면(실패한 읽기도) 읽는 메서드,
         # 읽은 입력이 없으면("모른다") 클래스 본문. 메시지만 읽은 클래스(인덱스 자원 0)는 읽는 메서드 줄이 없어 클래스 본문이다.
         walked_at[came_from] = walked_at[came_from]._replace(inputs=real, missed=tuple(missed),
@@ -1134,6 +1198,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
     bad_hops = [h for h in hops if h.bad]
     stop_hop = max(bad_hops, key=lambda h: h.depth) if bad_hops else hops[0]
     fill = ""
+    unpaired = ""
     ev = stop_hop.evidence_id
     rungs: list[Rung] = []
     dated: _Walked | None = None                                                            # 걸은 클래스에서 멈췄으면 그 기록 — 날짜 줄(R3-5z ⑧)
@@ -1250,6 +1315,11 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
             if (source := fill_source(merges_at.get(ev, []), watched_at.get(ev), inputs_at.get(ev, []))):
                 fill = source
                 stopped += f" · {source}"
+            elif (watch := watched_at.get(ev)) is not None and (zero := next((p for p in paired_at.get(ev, []) if p.unpaired and p.merge.chained
+                                                                              and p.merge.chained[1] == watch[1]), None)):
+                # 짝 0이고 그 병합의 채움값이 이어 온 나쁜 단일값과 같으면 채움값은 짝 없음의 결과다(R3-5z ㉝). ⑱이 서면 그것이 먼저다 — 같은 자리에 둘을 겹쳐 적지 않는다.
+                unpaired = f"병합 짝 0 — 채움값 {zero.merge.chained[0]}({watch[1]!r})은 짝 없음의 결과: {zero.fact}"
+                stopped += f" · {unpaired}"
             if info.scope and info.at is not None:
                 rungs.append(Rung(action="code.read", params={"service": info.scope, "path": info.at[0], "line": info.at[1]}, evidence=info.res_id))
                 # 이은 컴포넌트 **클래스 본문**이 그 뒤 칸들 — 결정적인 줄은 컴포넌트에 있다(사람 결정 10-14·10-15: 등록 줄이 아니라 그 클래스).
@@ -1312,6 +1382,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
         facts.append(fact)
     if dated is not None and inputs_at.get(ev) and (line := await date_line(dated, ev)):
         facts.append(line)
+    facts += pair_facts
     return {"plan_tasks": tasks, "evidence": evidence,
             "walk": Walk(hops=hops, reads=counter, seconds=elapsed(), counts=count_runs, count_seconds=count_spent, stopped=stopped, stop_at=ev, rungs=rungs,
-                         notes=notes, facts=facts, fill=fill)}
+                         notes=notes, facts=facts, fill=fill, unpaired=unpaired)}
