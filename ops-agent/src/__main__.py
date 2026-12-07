@@ -1283,7 +1283,8 @@ def cmd_case_walk(args, env) -> int:
                               filter_lines=code.filter_lines if code else None,
                               **_code_deps(code),
                               declared_by=flow.declaring_map(flow_graph), topic_producers=flow.producing_map(flow_graph),
-                              subscriptions=flow.consuming_map(flow_graph), peer=peer, clock=_wall_clock(args, env))
+                              subscriptions=flow.consuming_map(flow_graph), peer=peer, pair_sample=app.investigation.type_count_sample_messages,
+                              clock=_wall_clock(args, env))
             state = await (walk_from_key(case, args.key, deps) if args.key else walk_only(case, deps))
             return state, flow_graph, (code.has_index() if code else False), graph_note
         finally:
@@ -1424,7 +1425,8 @@ def cmd_case_investigate(args, env) -> int:
                               filter_lines=code.filter_lines if code else None,
                               **_code_deps(code),
                               declared_by=flow.declaring_map(flow_graph), topic_producers=flow.producing_map(flow_graph),
-                              subscriptions=flow.consuming_map(flow_graph), peer=peer, clock=_wall_clock(args, env))
+                              subscriptions=flow.consuming_map(flow_graph), peer=peer, pair_sample=app.investigation.type_count_sample_messages,
+                              clock=_wall_clock(args, env))
             return await build_engine(deps).ainvoke(CaseState(case=case))
         finally:
             await adapters.close()

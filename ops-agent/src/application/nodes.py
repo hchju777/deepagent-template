@@ -112,6 +112,8 @@ class EngineDeps:
     count_types: bool = False
     # R3-5z ⑤ — 키 값의 상태 자리와 성공 값들(토폴로지 `value_status`). 걷기가 "성공으로 비워 썼다"를 알고 거기서 멈춘다. None이면 전처럼.
     value_status: tuple[str, frozenset[str]] | None = None
+    # R3-5z ㉞ — 병합 짝을 읽은 입력으로 못 셀 때 토픽 끝 표본 건수(유형 세기의 표본 건수 config). 0이면(대본) 표본을 안 읽는다.
+    pair_sample: int = 0
     # R3-5z ④ — 코드가 아는 라우터 유형 멤버 이름(`DeployedCode.type_names`). `kafka.*`의 topic이 그 이름이면 받기 전에 반려한다(측정 #33 1: 리드가 유형 이름을
     # 토픽으로 넣었다). None이면(대본) 검사하지 않는다.
     router_types: Callable[[], frozenset[str]] | None = None
@@ -550,7 +552,7 @@ def make_nodes(deps: EngineDeps) -> dict:
                                   service_repos=deps.service_repos, declared_by=deps.declared_by,
                                   topic_producers=deps.topic_producers, subscriptions=deps.subscriptions, lookup=deps.filter_lines,
                                   peer=deps.peer, pipeline_here=deps.pipeline_here, routed=deps.routed, message_keys=deps.message_keys,
-                                  count_types=deps.count_types, value_status=deps.value_status, clock=deps.clock)
+                                  count_types=deps.count_types, value_status=deps.value_status, pair_sample=deps.pair_sample, clock=deps.clock)
         except Exception as exc:                                    # noqa: BLE001
             return {"walk": Walk(stopped=f"걷기 노드가 던졌다 — {type(exc).__name__}: {exc}")}
 

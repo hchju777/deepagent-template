@@ -2543,7 +2543,7 @@ CASES += [
  ("읽기 실패를 나쁨으로 본다", WK, "                    status, bad = f\"읽기 실패 — {got.error or '증거 없음'}\", False", "                    status, bad = f\"읽기 실패 — {got.error or '증거 없음'}\", True", [UNKNOWN_T]),
  ("없음을 정상으로 본다", WK, "    if raw is None:\n        return \"없음\", True", "    if raw is None:\n        return \"정상\", False", [STATUS_T]),
  ("빈 배열을 정상으로 본다", WK, "        if arrays or objects:\n            return empty_text(arrays, objects), True", "        if False:\n            return empty_text(arrays, objects), True", [STATUS_T]),
- ("걷기 노드가 안 돈다", ND, "            return await run_walk(state, runner=deps.runner, classes=deps.classes, class_services=deps.class_services,\n                                  service_repos=deps.service_repos, declared_by=deps.declared_by,\n                                  topic_producers=deps.topic_producers, subscriptions=deps.subscriptions, lookup=deps.filter_lines,\n                                  peer=deps.peer, pipeline_here=deps.pipeline_here, routed=deps.routed, message_keys=deps.message_keys,\n                                  count_types=deps.count_types, value_status=deps.value_status, clock=deps.clock)", "            return {}", [WNODE_T]),
+ ("걷기 노드가 안 돈다", ND, "            return await run_walk(state, runner=deps.runner, classes=deps.classes, class_services=deps.class_services,\n                                  service_repos=deps.service_repos, declared_by=deps.declared_by,\n                                  topic_producers=deps.topic_producers, subscriptions=deps.subscriptions, lookup=deps.filter_lines,\n                                  peer=deps.peer, pipeline_here=deps.pipeline_here, routed=deps.routed, message_keys=deps.message_keys,\n                                  count_types=deps.count_types, value_status=deps.value_status, pair_sample=deps.pair_sample, clock=deps.clock)", "            return {}", [WNODE_T]),
  ("인덱스 없이도 걷는다", ND, "        if (state.walk is not None or state.target is None or not state.target.writer or not deps.code_index\n                or not deps.check_discovery):", "        if (state.walk is not None or state.target is None or not state.target.writer\n                or not deps.check_discovery):", [WNODE_T]),
  ("걸은 읽기를 입구 읽기로 안 센다", ND, "    return frozenset(e for t in state.plan_tasks if t.id in (\"t-0\", \"t-1\") or t.walked for e in t.result_evidence_ids)", "    return frozenset(e for t in state.plan_tasks if t.id in (\"t-0\", \"t-1\") for e in t.result_evidence_ids)", [WHOP_T]),
  ("받을 때의 홉이 걷기를 안 본다", ND, "    return next_hop(state.target, code_index=deps.code_index, walk=state.walk)", "    return next_hop(state.target, code_index=deps.code_index)", [WHOP_T]),
@@ -3000,7 +3000,7 @@ CASES += [
  ("걷기 노드가 발행 선언을 안 넘긴다", ND, "                                  topic_producers=deps.topic_producers, subscriptions=deps.subscriptions, lookup=deps.filter_lines,", "                                  subscriptions=deps.subscriptions, lookup=deps.filter_lines,", [WALK_KEY_T]),
  ("어긋남 caveat가 메시지 홉의 발행 선언을 안 적는다", ND, "    where = f\"쓴 쪽 {stop.writer} [{', '.join(stop.candidates)}]\" if stop.writer else stop.service", "    where = f\"쓴 쪽 {stop.writer} [{', '.join(stop.candidates)}]\"", [DISAGREE_T]),
  ("메시지 홉의 발행 선언이 표에 안 보인다", CS, "        who = (self.writer + (f\" [{self.service}]\" if self.service else \"\")) if self.writer else (self.service or \"—\")", "        who = (self.writer + (f\" [{self.service}]\" if self.service else \"\")) if self.writer else \"—\"", [WALK_MSG_T]),
- ("CLI가 발행 선언을 안 넘긴다", MN, "topic_producers=flow.producing_map(flow_graph),\n                              subscriptions=flow.consuming_map(flow_graph), peer=peer, clock=_wall_clock(args, env))", "subscriptions=flow.consuming_map(flow_graph), peer=peer, clock=_wall_clock(args, env))", [BOARD_GONE_T]),
+ ("CLI가 발행 선언을 안 넘긴다", MN, "topic_producers=flow.producing_map(flow_graph),\n                              subscriptions=flow.consuming_map(flow_graph), peer=peer, pair_sample=", "subscriptions=flow.consuming_map(flow_graph), peer=peer, pair_sample=", [BOARD_GONE_T]),
  ("측정판에 포인터가 없다", LC, "\"offset\": _POINTER_OFFSET[l]}} if variant in _MESSAGE_VARIANTS else {})},", "\"offset\": _POINTER_OFFSET[l]}} if False else {})},", [LC_MSG_T, BOARD_MSG_T]),
 ]
 
@@ -3962,7 +3962,7 @@ CASES += [
  ('성공으로 비워 쓴 멈춤에서 읽는 클래스 코드를 안 본다', ND, '        writer = reader.writer if reader is not None else ""', '        writer = ""', ['tests/application/test_verdict.py::test_성공으로_비워_썼다에서_멈춘_걷기도_결함_아님을_고를_수_있고_고르면_사람이_0을_확인하라는_주의가_붙는다']),
  ('결함 아님에 0을 사람이 확인하라는 주의가 없다', ND, '            capped = caveat_emptied(capped, walk=state.walk)\n', '', ['tests/application/test_verdict.py::test_성공으로_비워_썼다에서_멈춘_걷기도_결함_아님을_고를_수_있고_고르면_사람이_0을_확인하라는_주의가_붙는다']),
  ('다른 판정에도 0 확인 주의를 붙인다', ND, '    if walk is None or verdict.verdict_type != "not_a_defect" or not walk.stopped.startswith(EMPTIED_STOP):', '    if walk is None or not walk.stopped.startswith(EMPTIED_STOP):', ['tests/application/test_verdict.py::test_성공으로_비워_썼다에서_멈춘_걷기도_결함_아님을_고를_수_있고_고르면_사람이_0을_확인하라는_주의가_붙는다']),
- ('걷기 노드가 상태 자리를 안 넘긴다', ND, 'value_status=deps.value_status, clock=deps.clock)', 'clock=deps.clock)', ['tests/test_board_walk.py::test_공용_팔레트_키가_쓴_쪽의_성공으로_비워_쓴_값이면_걷기가_거기서_멈추고_쓴_쪽으로_안_올라간다']),
+ ('걷기 노드가 상태 자리를 안 넘긴다', ND, 'value_status=deps.value_status, pair_sample=', 'pair_sample=', ['tests/test_board_walk.py::test_공용_팔레트_키가_쓴_쪽의_성공으로_비워_쓴_값이면_걷기가_거기서_멈추고_쓴_쪽으로_안_올라간다']),
  ('코드 묶음이 상태 자리를 안 넘긴다', MN, '            "value_status": code.value_status() if callable(getattr(code, "value_status", None)) else None}', '            "value_status": None}', ['tests/test_board_walk.py::test_공용_팔레트_키가_쓴_쪽의_성공으로_비워_쓴_값이면_걷기가_거기서_멈추고_쓴_쪽으로_안_올라간다', 'tests/test_cli_case_walk.py::test_case_walk와_case_investigate는_코드_자리에서_같은_묶음을_받는다']),
  ('코드가 상태 자리 선언을 안 알린다', DCP, '        return (spec.field, frozenset(spec.success)) if spec is not None else None', '        return None', ['tests/test_board_walk.py::test_공용_팔레트_키가_쓴_쪽의_성공으로_비워_쓴_값이면_걷기가_거기서_멈추고_쓴_쪽으로_안_올라간다']),
  ('측정판 팔레트 값에 성공 상태가 없다', LC, '**({"state": "done"} if variant == "palette-empty-done" else {})', '**{}', ['tests/test_board_walk.py::test_공용_팔레트_키가_쓴_쪽의_성공으로_비워_쓴_값이면_걷기가_거기서_멈추고_쓴_쪽으로_안_올라간다']),
@@ -4441,7 +4441,22 @@ CASES += [
  ('짝 0도 채움값 단일값 글로 되묻는다', ND, '    if walk.fill:\n        return [f"최상위 {component}는', '    if True:\n        return [f"최상위 {component}는', ['tests/application/test_verdict.py::test_병합_짝_0_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_짝_없음의_문제_하나']),
  ('짝 0 문제에 멈춘 클래스 대신 키를 적는다', ND, '걷기가 멈춘 클래스 {stop.writer or stop.key}의 서비스다 — 그 클래스의 채움값은 병합 짝이', '걷기가 멈춘 클래스 {stop.key}의 서비스다 — 그 클래스의 채움값은 병합 짝이', ['tests/application/test_verdict.py::test_병합_짝_0_사실이_선_걷기에서_최상위가_멈춘_클래스의_서비스면_짝_없음의_문제_하나']),
 ]
-assert len(CASES) >= 1789, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 12a-R3-5z ㉞ — 병합 짝 표본: 읽은 입력에 키의 입력 필드가 없고 상대 키는 있으면 걷기 뒤 그 클래스의 토픽 끝 표본(유형 세기의 표본 건수)으로 센다 — 읽기 수 밖 (실접속 판 #33 2-b 4) ──
+MAIN = ROOT / "src/__main__.py"
+CASES += [
+ ('병합 짝 표본을 안 읽는다', WK, '    if pair_sample and not stopped:\n        # 모자라면 표본', '    if False and pair_sample and not stopped:\n        # 모자라면 표본', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('읽은 입력에 키 필드가 있어도 표본이 필요하다고 본다', WK, '        if other is not None and len(m.left) == len(m.right) and _key_values(m, col, inputs) is None and _key_values(m, other, inputs) is not None:', '        if other is not None and len(m.left) == len(m.right) and _key_values(m, other, inputs) is not None:', ['tests/application/test_walk.py::test_표본이_필요한_병합은_읽은_입력에_키의_입력_필드가_없고_상대_키는_있을_때뿐이다']),
+ ('상대 키가 없어도 표본이 필요하다고 본다', WK, ' and _key_values(m, col, inputs) is None and _key_values(m, other, inputs) is not None:', ' and _key_values(m, col, inputs) is None:', ['tests/application/test_walk.py::test_표본이_필요한_병합은_읽은_입력에_키의_입력_필드가_없고_상대_키는_있을_때뿐이다']),
+ ('표본 번호를 걷기 읽기와 겹치게 단다', WK, '            task = _task(f"t-{start + counter + count_runs}", f"걷기 — {who_}의 병합 키 짝을', '            task = _task(f"t-{start + counter - 1}", f"걷기 — {who_}의 병합 키 짝을', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('표본에서 키 필드가 없는 행도 센다', WK, '                        if any(k in wanted or any(renamed_by(steps, k) in wanted for steps in renames) for k in r)]', '                        if True]', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('표본을 못 읽어도 사실을 안 남긴다', WK, '                pair_facts.append(f"{who_}: 병합 짝 표본 {topic}를 못 읽었다 — {(got.error or \'증거 없음\').splitlines()[0]}")\n', '                pass\n', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('메시지 하나가 한 행인 토픽을 못 센다', WK, '    return [value] if isinstance(value, dict) else []\n', '    return []\n', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('스텁 꼴 tail 메시지를 못 센다', WK, '    value = message["value"] if isinstance(message, dict) and "offset" in message and "value" in message else message\n', '    value = message.get("value") if isinstance(message, dict) else None\n', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('실어댑터 꼴 tail 메시지를 값 통째로 본다', WK, '    value = message["value"] if isinstance(message, dict) and "offset" in message and "value" in message else message\n', '    value = message\n', ['tests/application/test_walk.py::test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다']),
+ ('노드가 표본 건수를 걷기에 안 넘긴다', ND, 'pair_sample=deps.pair_sample, clock=deps.clock)', 'clock=deps.clock)', ['tests/application/test_nodes.py::test_걷기_노드는_어댑터의_메시지_필드_조회를_걷기에_넘긴다']),
+ ('표본 건수를 config에서 안 받는다', MAIN, 'peer=peer, pair_sample=app.investigation.type_count_sample_messages,', 'peer=peer, pair_sample=0,', ['tests/test_cli_case_walk.py::test_case_walk와_case_investigate는_코드_자리에서_같은_묶음을_받는다']),
+]
+assert len(CASES) >= 1800, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

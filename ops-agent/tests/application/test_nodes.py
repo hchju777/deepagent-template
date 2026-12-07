@@ -1149,3 +1149,5 @@ async def test_걷기_노드는_어댑터의_메시지_필드_조회를_걷기�
     deps = dataclasses.replace(deps_for(ScriptedRunner(), code_index=True), message_keys=message_keys)
     await make_nodes(deps)["walk"](CaseState(case=case, target=TargetPick(key="k:L1", writer="W")))
     assert got["message_keys"] is message_keys
+    await make_nodes(dataclasses.replace(deps, pair_sample=20))["walk"](CaseState(case=case, target=TargetPick(key="k:L1", writer="W")))
+    assert got["pair_sample"] == 20                                                                              # 병합 짝 표본 건수(R3-5z ㉞)

@@ -1994,6 +1994,64 @@ async def test_걷기는_병합_클래스의_짝을_사실로_적고_짝_0에_�
     assert blank.fill.startswith("병합 뒤 fillna('-')가 이어 온 단일값") and blank.unpaired == "" and "병합 짝 0" not in blank.stopped
 
 
+def test_표본이_필요한_병합은_읽은_입력에_키의_입력_필드가_없고_상대_키는_있을_때뿐이다():
+    from src.application.walk import _lacks_source
+    from src.domain.case import MergeHit
+
+    merge = MergeHit(path="w1.py", line=5, text="", left=["code"], right=["ws"], how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
+    ref = ("ref", "e2", [{"code": "B1"}])
+    assert _lacks_source(merge, [ref]) and _lacks_source(merge, [ref, ("x", "e3", [{"id": 1}])])
+    assert not _lacks_source(merge, [ref, ("src", "e1", [{"wsCode": ""}])])                                     # 읽은 입력으로 센다
+    assert not _lacks_source(merge, [("src", "e1", [{"id": 1}])])                                                # 상대 키가 없으면 표본도 못 센다
+    assert not _lacks_source(merge.model_copy(update={"sources": []}), [ref])
+
+
+async def test_읽은_입력에_병합_키_필드가_없으면_걷기_뒤에_그_클래스의_토픽_끝_표본으로_센다():
+    """R3-5z ㉞(실접속 판 #33 2-b 4): 세기는 이미 읽은 입력으로 — 모자라면(멈출 클래스의 그 병합인데 읽은 입력에 키의 입력 필드가 하나도 없고 상대 키는 읽었다) 그
+    클래스의 토픽 입력 끝 표본(`kafka.tail`, 유형 세기의 표본 건수)으로 센다. 걷기가 끝난 뒤라 읽기 수 밖이고 번호만 걷기 읽기 뒤로 잇는다. 섞인 토픽이면 다른 유형의
+    메시지가 섞이니 그 필드가 든 행만 센다. 표본을 못 읽으면 그 사실 줄."""
+    from src.domain.case import MergeHit
+
+    rows = [{"code": f"A{i}", "wg": "-", "lvl": "x"} for i in range(3)]
+    messages = [{"partition": 0, "offset": i, "value": v} for i, v in enumerate([{"wsCode": ""}, {"wsCode": ""}, {"wsCode": "ZZ9"}, {"kind": "other"}])]
+
+    def table(tail=True):
+        out = {("code.resources", "W0"): _res("W0", [("in:{line}", "rediskey")]),
+               ("redis.get", "in:L1"): {"type": "string", "value": json.dumps({"record": rows, "metadata": {"event_type": "W1"}})},
+               ("code.resources", "W1"): _res("W1", [("t.src", "topic"), ("ref", "rediskey")]),
+               ("kafka.offsets", "t.src"): _offsets(40, 100),
+               ("redis.get", "ref"): {"type": "string", "value": json.dumps({"codes": [{"code": "B1"}, {"code": "B2"}]})}}
+        if tail:
+            out[("kafka.tail", "t.src")] = {"topic": "t.src", "messages": messages}
+        return out
+    merge = MergeHit(path="w1.py", line=5, text="", left=["code"], right=["ws"], how="outer", chained=("fillna", "-"), sources=[("ws", "wsCode", "w1.py", 3)])
+    lookup = _Lookup({("W0", (("lvl", "x"), ("wg", "-"))): FilterScan(hits=[HIT], checked=["wg", "lvl"], files=["w0.py", "proc/job.py"]),
+                      ("W1", (("wg", "-"),)): FilterScan(files=["w1.py"], merges=[merge])})
+
+    async def walked(sample, tail=True):
+        runner = _Reads(table(tail))
+        out = await run_walk(_state(), runner=runner, classes=frozenset({"W0", "W1"}), class_services={"W0": ("a",), "W1": ("a",)}, lookup=lookup,
+                             pair_sample=sample, clock=lambda: T0)
+        return out["walk"], out["plan_tasks"], runner
+
+    walk, tasks, runner = await walked(20)
+    base = ("w1.py:L5(outer) 키 ws ← 입력 필드 wsCode(w1.py:L3): t.src 끝 표본 4건(키 필드가 든 행만) 3행 중 키 공백 2 · ref.code에 있는 값 0행 · 없는 값 1행"
+            "(예: 'ZZ9')")
+    assert f"W1: 병합 짝 {base}" in walk.facts
+    assert walk.unpaired == f"병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: {base}" and walk.stopped.startswith(f"입력이 다 정상 — W1 · {walk.unpaired}")
+    [tail] = [t for t in tasks if t.action == "kafka.tail"]
+    last = max(int(t.id.split("-")[1]) for t in tasks if t is not tail)
+    assert tail.params == {"topic": "t.src", "limit": 20} and tail.walked and tail.id == f"t-{last + 1}"                      # 읽기 수 밖 — 번호만 뒤로
+    plain, plain_tasks, _ = await walked(0)
+    assert plain.reads == walk.reads and plain.hops == walk.hops and plain.rungs == walk.rungs                                   # 표본은 읽기 수·홉·칸을 안 바꾼다
+    assert not any(t.action == "kafka.tail" for t in plain_tasks) and plain.unpaired == "" and not any("병합 짝" in f for f in plain.facts)
+    failed, _, _ = await walked(20, tail=False)
+    assert "W1: 병합 짝 표본 t.src를 못 읽었다 — 대본 없음" in failed.facts and failed.unpaired == ""
+    messages[:] = [m["value"] for m in messages]                                                    # 스텁(재생)의 tail은 값 그대로 준다 — 같은 셈
+    bare, _, _ = await walked(20)
+    assert bare.unpaired == walk.unpaired and f"W1: 병합 짝 {base}" in bare.facts
+
+
 # ── R3-5z ㉑ — 쓰기 경로는 그 키를 싣는 명령의 토픽 줄만(측정 #35 후속 2) ──
 
 async def test_받는_쪽이_키를_선언하지_않으면_쓰기_경로는_그_키를_싣는_명령의_토픽_줄에_없는_토픽_출력을_건너뛴다():

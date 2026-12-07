@@ -237,6 +237,26 @@ def join_pairs(merges, inputs) -> list[Pairs]:
     return out
 
 
+def _lacks_source(m, inputs) -> bool:
+    """읽은 입력에 그 병합 키의 입력 필드가 하나도 없고(이름 변환을 거쳐도) 상대 키는 있다 — 표본이면 셀 수 있다(R3-5z ㉞)."""
+    for col, *_ in m.sources:
+        other = m.right[m.left.index(col)] if col in m.left else m.left[m.right.index(col)] if col in m.right else None
+        if other is not None and len(m.left) == len(m.right) and _key_values(m, col, inputs) is None and _key_values(m, other, inputs) is not None:
+            return True
+    return False
+
+
+def _message_rows(message: Any) -> list[dict]:
+    """tail 메시지 하나의 행들 — 값 안의 첫 문서 목록, 목록이 없고 값이 객체면 그 객체 하나(메시지 하나가 한 행인 토픽). 실어댑터는 메시지를
+    `{partition, offset, …, value}`로, 스텁(재생)은 값 그대로 준다 — 둘 다 받는다."""
+    value = message["value"] if isinstance(message, dict) and "offset" in message and "value" in message else message
+    rows = rows_of({"value": value})
+    if rows:
+        return rows
+    value = _unwrap({"value": value})
+    return [value] if isinstance(value, dict) else []
+
+
 def renamed_by(steps, name) -> str | None:
     """컬럼 이름 변환 단계(R3-5z ⑳)를 이름 하나에 — `re.sub`·`lower`만. 문자열이 아니거나 정규식이 안 읽히면 None."""
     if not isinstance(name, str):
@@ -445,6 +465,7 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                    message_keys: Callable[..., Awaitable[MessageKeys]] | None = None,
                    count_types: bool = False,
                    value_status: tuple[str, frozenset[str]] | None = None,
+                   pair_sample: int = 0,
                    clock: Callable[[], datetime] | None = None) -> dict:
     """걷기 노드의 본문 — State 패치(`plan_tasks`·`evidence`·`walk`). 입구가 키와 쓴 쪽을 못 골랐으면 빈 패치. `lookup`은 어댑터의 단일값 조회
     (`DeployedCodePort.filter_lines` — `lookup(클래스, fields=, service=|repo=)`); 없으면(인덱스 없음) 단일값은 표시만. `peer(키, 템플릿)`은 같은 GBM 다른
@@ -1194,6 +1215,37 @@ async def run_walk(state: CaseState, *, runner: TaskRunnerPort, classes: frozens
                 keyed_at[row["key"]] = (kw_, shown_k, params_kk, [(t, piece if tev_ == old.evidence_id else p_, hev if tev_ == old.evidence_id else tev_)
                                                                   for t, p_, tev_ in ranges_k], *rest_k)
         uncounted.update(hops[row["at"]].evidence_id for row in mine[MAX_COUNTS:])
+    if pair_sample and not stopped:
+        # 모자라면 표본(R3-5z ㉞ — 실접속 판 #33 2-b 4): 멈출 클래스에서 채움값이 이어 온 값과 같은 병합인데 읽은 입력에 그 키의 입력 필드가 하나도 없고(상대 키는
+        # 읽었다) 그 클래스의 토픽 입력(구독 토픽·포인터 메시지)을 알면 그 토픽 끝 표본으로 센다 — 유형 세기의 표본 건수. 걷기가 끝난 뒤라 읽기 수·시간 상한 밖이고
+        # 번호만 걷기 읽기 뒤로 잇는다(유형 세기와 같다). 섞인 토픽이면 다른 유형이 섞이니 그 필드가 든 행만 센다. 한 걷기에 한 번. ⑱이 서면 셀 일이 없다.
+        bad_now = [h for h in hops if h.bad]
+        at = (max(bad_now, key=lambda h: h.depth) if bad_now else hops[0]).evidence_id
+        watch, have = watched_at.get(at), inputs_at.get(at, [])
+        lacking = [m for m in merges_at.get(at, []) if watch is not None and m.chained and m.chained[1] == watch[1] and _lacks_source(m, have)]
+        topics = list(dict.fromkeys(h.key if h.kind == "topic" else h.key.rsplit("[", 1)[0] for h in hops if h.parent == at and h.kind in ("topic", "message")))
+        if lacking and topics and at in walked_at and not fill_source(merges_at.get(at, []), watch, have):
+            topic, who_ = topics[0], walked_at[at].writer
+            task = _task(f"t-{start + counter + count_runs}", f"걷기 — {who_}의 병합 키 짝을 {topic} 끝 표본으로 센다", "kafka.tail",
+                         {"topic": topic, "limit": pair_sample}).model_copy(update={"walked": True})
+            got = await runner.run(task, case=state.case)
+            tasks.append(_finish(task, got))
+            evidence.extend(got.evidence)
+            sev = got.evidence[0].id if got.evidence else ""
+            data = runner.raw(sev) if got.status == "ok" and sev else None
+            if not isinstance(data, dict):
+                pair_facts.append(f"{who_}: 병합 짝 표본 {topic}를 못 읽었다 — {(got.error or '증거 없음').splitlines()[0]}")
+            else:
+                wanted = {s for m in lacking for _, s, _, _ in m.sources}
+                renames = [m.rename for m in lacking if m.rename]
+                messages = data.get("messages") or []
+                rows = [r for msg in messages for r in _message_rows(msg)
+                        if any(k in wanted or any(renamed_by(steps, k) in wanted for steps in renames) for k in r)]
+                found = join_pairs(lacking, [(f"{topic} 끝 표본 {len(messages)}건(키 필드가 든 행만)", sev, rows), *have])
+                paired_at.setdefault(at, []).extend(found)
+                pair_facts.extend(f"{who_}: 병합 짝 {p.fact}" for p in found)
+                if not found:
+                    pair_facts.append(f"{who_}: 병합 짝 표본 {topic} 끝 {len(messages)}건에 키 필드({', '.join(sorted(wanted))})가 든 행이 없다")
     # 멈춘 자리 = 가장 깊은 나쁜 홉(같은 깊이면 먼저 읽은 것). 사유와 다음 칸은 **그 홉**의 일로 만든다 — 마지막 실패나 첫 "모름"이 아니라.
     bad_hops = [h for h in hops if h.bad]
     stop_hop = max(bad_hops, key=lambda h: h.depth) if bad_hops else hops[0]

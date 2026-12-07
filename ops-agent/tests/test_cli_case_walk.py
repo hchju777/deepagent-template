@@ -274,4 +274,5 @@ def test_case_walk와_case_investigate는_코드_자리에서_같은_묶음을_�
     assert cli._code_deps(declared)["value_status"] == ("metadata.state", frozenset({"done"}))                 # 성공으로 비워 씀의 상태 자리(R3-5z ⑤)
     source = inspect.getsource(cli)
     assert source.count("**_code_deps(code)") == 2 and "type_names=getattr" not in source
+    assert source.count("pair_sample=app.investigation.type_count_sample_messages") == 2                       # 병합 짝 표본 건수(R3-5z ㉞)
 
