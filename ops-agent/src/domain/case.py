@@ -217,6 +217,10 @@ class MergeHit(StrictModel):
     # 병합 전 NA로 바꾸기 `(left|right, 열|"", value|regex, 리터럴, <파일>:L<n>)` — 그 쪽 피연산자의 길에서 만난 `replace(…, NA)`. 걷기가 공백끼리 짝을 이것으로 정한다
     # (pandas 병합은 null 키끼리만 짝이고 빈 문자열은 값이다).
     nulls: list[tuple[str, str, str, str, str]] = []
+    # 키 열 → 그 열을 만든 자리가 있는 쪽(left|right) — 키 이름이 두 쪽에 같으면(`on=`) 걷기가 열 이름으로는 쪽을 못 가른다(R3-5z ㊲ 5).
+    source_side: dict[str, str] = {}
+    # 추적이 상한에 잘린 쪽(left|right)·키 열 — 그 출처는 비었다. 걷기가 "못 따라갔다(추적 상한)"라 적는다(R3-5z ㊲ 3).
+    cut: list[str] = []
 
 
 class FilterScan(StrictModel):

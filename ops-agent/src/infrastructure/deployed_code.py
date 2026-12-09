@@ -30,6 +30,7 @@
 import ast
 import json
 import re
+import sys
 from dataclasses import dataclass, replace
 from typing import Any, Callable, NamedTuple
 
@@ -317,14 +318,19 @@ _NA_ATTRS = frozenset(("nan", "NaN", "NA", "NaT"))
 # 참조가 있으면 읽기). 그 밖의 읽기 동사(`query`·`select`·`count` …)는 프레임 메서드와 이름이 겹쳐 그 줄에 자원 참조가 있을 때만 읽기로 본다.
 _CLIENT_VERBS = frozenset(("get", "mget", "hget", "hgetall", "lrange", "smembers", "xread", "scan", "find", "find_one", "aggregate", "poll", "consume"))
 _DATA_KEYWORDS = frozenset(("left", "right", "data", "other", "objs"))
-_TRACE_STEPS = 4000
-_TRACE_DEPTH = 24
+# 깊이는 걸음(이름·호출 들어가기·속성·호출 자리)으로 센다(R3-5z ㊲ — 사람 요청 12-09 3: <처리 클래스> → 파이프라인 → 기반 읽기의 긴 길이 식 중첩까지 세던 상한 24에 잘려
+# 받는 값으로 떨어졌다). 그래도 잘리면 그 흐름은 출처 없이 `cut` — 받는 값을 더하지 않는다.
+_TRACE_STEPS = 60000
+_TRACE_HOPS = 150
+# 생성자 인자는 들어오는 데이터가 아니다(R3-5z ㊲ 4) — 대문자 호출 중 프레임 라이브러리에서 온 이름(`pd.DataFrame`·`from pandas import DataFrame`)만 변환 호출이다.
+_FRAME_LIBS = frozenset(("pandas", "polars", "numpy"))
 
 
 class Flow(NamedTuple):
     origins: tuple[str, ...]                        # `<종류>:<이름>`(인덱스 읽기 자원) · `param:<함수>.<인자>`(클래스가 받는 값)
     lines: frozenset                                # 닿은 식의 자리 `(파일, 줄)` — 키를 만든 자리가 이 길에 있는가
     nulls: tuple[tuple[str, str, str, str], ...]    # 병합 전 NA로 바꾸기 `(열|"", value|regex, 리터럴, <파일>:L<n>)`
+    cut: bool = False                               # 걸음·깊이 상한에 잘렸다 — 출처는 비운다(R3-5z ㊲)
 
 
 def _is_na(node) -> bool:
@@ -422,58 +428,168 @@ def _parse_all(texts: dict[str, str]) -> dict:
     return trees
 
 
-class _Tracer:
-    """범위 파일 안에서 프레임 식을 거슬러 간다. `reads`는 `(경로, 줄)` → 그 줄의 인덱스 읽기 자원 표지. `self.<메서드>`는 같은 파일의 정의가 먼저다."""
+def _kwarg_of(fn) -> str | None:
+    return fn.args.kwarg.arg if getattr(fn.args, "kwarg", None) is not None else None
 
-    def __init__(self, trees: dict, reads: dict):
+
+def c3_order(cls, bases_of) -> list:
+    """C3 선형화(파이썬 MRO) — `bases_of(c)`는 정의 차례의 부모들. 일관되지 않으면 남은 것을 깊이 우선 차례로 잇는다(던지지 않는다)."""
+    memo: dict = {}
+
+    def walk(c, trail):
+        if c in memo:
+            return memo[c]
+        if c in trail:
+            return [c]
+        bases = list(bases_of(c))
+        seqs = [list(walk(b, trail | {c})) for b in bases] + [bases]
+        seqs = [s for s in seqs if s]
+        out = [c]
+        while seqs:
+            head = next((s[0] for s in seqs if not any(s[0] in t[1:] for t in seqs)), None)
+            if head is None:
+                out += [x for s in seqs for x in s if x not in out]
+                break
+            out.append(head)
+            seqs = [[x for x in s if x != head] for s in seqs]
+            seqs = [s for s in seqs if s]
+        memo[c] = list(dict.fromkeys(out))
+        return memo[c]
+    return walk(cls, frozenset())
+
+
+class _Tracer:
+    """범위 파일 안에서 프레임 식을 거슬러 간다. `reads`는 `(경로, 줄)` → 그 줄의 인덱스 읽기 자원 표지. 클래스는 `(경로, 정의 줄)`로 가리키고 `hier`는 그 MRO(C3) —
+    없으면 범위 AST의 부모 이름으로 만든다. `start`는 추적을 시작한 클래스 — 그 MRO에 든 클래스의 메서드에서 `self`는 그 클래스다(R3-5z ㊲ 2)."""
+
+    def __init__(self, trees: dict, reads: dict, *, hier: dict | None = None, start: tuple[str, int] | None = None):
         self.reads = reads
         self.parent: dict[int, ast.AST] = {}
         self.fn_of: dict[int, Any] = {}
-        self.funcs: dict[str, list[tuple[str, Any]]] = {}
-        self.calls: dict[str, list[tuple[str, ast.Call]]] = {}
-        self.attrs: dict[str, list[tuple[str, ast.AST]]] = {}
+        self.cls_of: dict[int, tuple[str, int]] = {}
+        self.methods: dict[tuple[str, int], dict[str, Any]] = {}
+        self.module_funcs: dict[str, list[tuple[str, Any]]] = {}
+        self.self_calls: dict[str, list[tuple[str, ast.Call]]] = {}
+        self.name_calls: dict[str, list[tuple[str, ast.Call]]] = {}
+        self.attrs: dict[str, list[tuple[str, ast.AST, tuple[str, int] | None]]] = {}
+        self.imports: dict[str, dict[str, str]] = {}
         self.modules: dict[str, set[str]] = {}
+        classes: dict[tuple[str, int], ast.ClassDef] = {}
         for path, tree in trees.items():
-            self.modules[path] = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+            aliases: dict[str, str] = {}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Import):
+                    aliases.update({(a.asname or a.name).split(".")[0]: a.name.split(".")[0] for a in n.names})
+                elif isinstance(n, ast.ImportFrom):
+                    aliases.update({a.asname or a.name: (n.module or "").split(".")[0] for a in n.names})
+            self.imports[path], self.modules[path] = aliases, set(aliases)
             for node in ast.walk(tree):
                 for child in ast.iter_child_nodes(node):
                     self.parent[id(child)] = node
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self.funcs.setdefault(node.name, []).append((path, node))
+                if isinstance(node, ast.ClassDef):
+                    key = (path, node.lineno)
+                    classes[key] = node
+                    self.methods[key] = {}
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            self.methods[key][item.name] = item
+                            self.cls_of[id(item)] = key
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     for inner in _own_nodes(node):
                         self.fn_of[id(inner)] = node
                 elif isinstance(node, ast.Call):
                     f = node.func
                     if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls"):
-                        self.calls.setdefault(f.attr, []).append((path, node))
+                        self.self_calls.setdefault(f.attr, []).append((path, node))
                     elif isinstance(f, ast.Name):
-                        self.calls.setdefault(f.id, []).append((path, node))
-                elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                        self.name_calls.setdefault(f.id, []).append((path, node))
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.module_funcs.setdefault(node.name, []).append((path, node))
+        for path, tree in trees.items():
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
                     for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
                         if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
-                            self.attrs.setdefault(t.attr, []).append((path, node.value))
+                            fn = self.fn_of.get(id(node))
+                            self.attrs.setdefault(t.attr, []).append((path, node.value, self.cls_of.get(id(fn)) if fn is not None else None))
+        if hier is None:
+            by_name: dict[str, list[tuple[str, int]]] = {}
+            for key, c in classes.items():
+                by_name.setdefault(c.name, []).append(key)
+
+            def bases_of(key):
+                out = []
+                for b in classes[key].bases if key in classes else []:
+                    name = b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else ""
+                    found = by_name.get(name, [])
+                    pick = next((k for k in found if k[0] == key[0]), found[0] if found else None)
+                    if pick is not None and pick != key:
+                        out.append(pick)
+                return out
+            hier = {key: c3_order(key, bases_of) for key in classes}
+        self.hier = hier
+        self.start = start
         self.reset()
 
     def reset(self) -> None:
-        self.steps, self.seen, self.origins, self.lines, self.nulls = 0, set(), {}, set(), {}
+        self.steps, self.seen, self.origins, self.lines, self.nulls, self.cut = 0, set(), {}, set(), {}, False
 
     def flow(self) -> Flow:
-        return Flow(tuple(self.origins), frozenset(self.lines), tuple(self.nulls))
+        return Flow(() if self.cut else tuple(self.origins), frozenset(self.lines), tuple(self.nulls), self.cut)
 
-    def _method(self, path: str, name: str):
-        found = self.funcs.get(name, [])
+    def _mro(self, key) -> list:
+        return self.hier.get(key) or [key]
+
+    def _runtime(self, key):
+        """그 클래스의 메서드에서 `self`가 가리키는 클래스 — 시작 클래스의 MRO에 들면 시작 클래스, 아니면 그 클래스."""
+        return self.start if self.start is not None and key in self._mro(self.start) else key
+
+    def _self_method(self, node, name: str):
+        """`self.<name>` — 그 자리를 품은 메서드의 클래스에서 `self`가 가리키는 클래스의 MRO로 푼 정의 `(경로, 함수)`. 클래스 밖이면 None."""
+        fn = self.fn_of.get(id(node))
+        key = self.cls_of.get(id(fn)) if fn is not None else None
+        if key is None:
+            return None
+        for c in self._mro(self._runtime(key)):
+            found = self.methods.get(c, {}).get(name)
+            if found is not None:
+                return c[0], found
+        return None
+
+    def _module_func(self, path: str, name: str):
+        found = self.module_funcs.get(name, [])
         return next((f for f in found if f[0] == path), found[0] if found else None)
+
+    def _sites(self, fn) -> list[tuple[str, ast.Call]]:
+        """그 함수를 부르는 범위 안 자리 — 메서드면 `self.<이름>(…)` 중 MRO로 풀어 그 정의에 닿는 것만(R3-5z ㊲ 2), 모듈 함수면 `<이름>(…)`."""
+        if id(fn) in self.cls_of:
+            return [(p, c) for p, c in self.self_calls.get(fn.name, []) if (got := self._self_method(c, fn.name)) is not None and got[1] is fn]
+        return list(self.name_calls.get(fn.name, []))
+
+    def _constructor(self, path: str, f) -> bool:
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+        if not name[:1].isupper():
+            return False
+        lib = self.imports.get(path, {}).get(f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else name, "")
+        return lib not in _FRAME_LIBS
 
     def _tokens(self, path: str, node) -> None:
         for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1):
             for tok in self.reads.get((path, ln), ()):
                 self.origins.setdefault(tok, None)
 
+    def _over(self, depth: int) -> bool:
+        if depth > _TRACE_HOPS or self.steps > _TRACE_STEPS:
+            self.cut = True
+            return True
+        return False
+
     def expr(self, path: str, node, *, keys: bool = False, bind: dict | None = None, depth: int = 0) -> None:
         """식 하나. `keys`면 키 자리 — 그 줄들의 자원 참조만 줍고 받는 값·NA 바꾸기는 안 줍는다. 값 자리는 읽기 호출·설정 꼴 식에서만 자원 참조를 줍는다 — 참조는 줄
         단위라 식 전체로 주우면 한 줄 병합에서 다른 쪽 피연산자가 읽은 자원이 섞인다."""
         self.steps += 1
-        if node is None or depth > _TRACE_DEPTH or self.steps > _TRACE_STEPS:
+        if node is None or self._over(depth):
             return
         for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1):
             self.lines.add((path, ln))
@@ -487,17 +603,41 @@ class _Tracer:
                 bound |= set(_params(n))
         self._walk(path, node, keys, bind or {}, depth, bound)
 
+    def _kwarg_key(self, node) -> str | None:
+        """`<kwargs>["<이름>"]`·`<kwargs>.get("<이름>", …)`의 이름 — `<kwargs>`가 그 함수의 `**` 매개변수일 때만."""
+        if isinstance(node, ast.Subscript):
+            base, key = node.value, _column(node)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args
+              and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            base, key = node.func.value, node.args[0].value
+        else:
+            return None
+        fn = self.fn_of.get(id(node))
+        return key if key and isinstance(base, ast.Name) and fn is not None and _kwarg_of(fn) == base.id else None
+
     def _walk(self, path, node, keys, bind, depth, bound) -> None:
         if not keys and isinstance(node, (ast.Subscript, ast.Attribute, ast.Call)) and _setting(node):
             # 설정 꼴 식(`cfg["redis_key"][…]`·`self.config.get(…)`) — 자원 이름을 고르는 키 자리다. 읽기 동사 없이 넘겨도(`load_rows(cfg[…])`) 그 참조가 출처다.
             self._tokens(path, node)
             keys = True
+        if (key := self._kwarg_key(node)) is not None:
+            self._kwarg(path, self.fn_of.get(id(node)), key, keys=keys, bind=bind, depth=depth)
+            return
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Load) and node.id not in bound and node.id not in ("self", "cls") and node.id not in self.modules.get(path, ()):
-                self.name(path, self.fn_of.get(id(node)), node.id, node.lineno, keys=keys, bind=bind, depth=depth + 1)
+                # 설정 이름 자체(`cfg`)는 받는 값이 아니다 — 키 자리로 본다(R3-5z ㊲ 4).
+                self.name(path, self.fn_of.get(id(node)), node.id, node.lineno, keys=keys or node.id.lower() in _SETTING_ROOTS, bind=bind, depth=depth)
             return
         if isinstance(node, ast.JoinedStr):
             keys = True
+        if isinstance(node, ast.Dict):
+            # 딕셔너리 리터럴의 키는 필드 이름 자리 — 값만 데이터다(R3-5z ㊲ 4).
+            for k in node.keys:
+                if k is not None:
+                    self._walk(path, k, True, bind, depth, bound)
+            for v in node.values:
+                self._walk(path, v, keys, bind, depth, bound)
+            return
         if isinstance(node, ast.Subscript):
             self._walk(path, node.value, keys, bind, depth, bound)
             self._walk(path, node.slice, True, bind, depth, bound)
@@ -505,8 +645,7 @@ class _Tracer:
         if isinstance(node, ast.Attribute):
             up = self.parent.get(id(node))
             if isinstance(node.value, ast.Name) and node.value.id == "self" and not (isinstance(up, ast.Call) and up.func is node):
-                for p2, value in self.attrs.get(node.attr, []):
-                    self.expr(p2, value, keys=keys, depth=depth + 1)
+                self._attr(path, node, keys, depth)
                 return
             self._walk(path, node.value, keys, bind, depth, bound)
             return
@@ -516,11 +655,29 @@ class _Tracer:
         for child in ast.iter_child_nodes(node):
             self._walk(path, child, keys, bind, depth, bound)
 
+    def _attr(self, path: str, node, keys: bool, depth: int) -> None:
+        """`self.<속성>` — 그 자리의 `self`가 가리키는 클래스의 MRO에 든 클래스에서 한 대입만(R3-5z ㊲ 2)."""
+        fn = self.fn_of.get(id(node))
+        key = self.cls_of.get(id(fn)) if fn is not None else None
+        mro = set(self._mro(self._runtime(key))) if key is not None else None
+        seen = ("attr", node.attr, keys, tuple(sorted(mro)) if mro else None)
+        if seen in self.seen:
+            return
+        self.seen.add(seen)
+        for p2, value, owner in self.attrs.get(node.attr, []):
+            if mro is None or owner is None or owner in mro:
+                self.expr(p2, value, keys=keys, depth=depth + 1)
+
     def _call(self, path, call, keys, bind, depth, bound) -> None:
         f = call.func
         if not keys:
             for rule in na_rules(call):
                 self.nulls.setdefault((*rule, f"{path}:L{call.lineno}"), None)
+        if self._constructor(path, f):
+            # 생성자 인자는 들어오는 데이터가 아니다 — 키 자리로만 본다(R3-5z ㊲ 4).
+            for a in (*call.args, *(k.value for k in call.keywords)):
+                self._walk(path, a.value if isinstance(a, ast.Starred) else a, True, bind, depth, bound)
+            return
         if isinstance(f, ast.Attribute):
             verb, recv = f.attr, f.value
             read_line = any(self.reads.get((path, ln)) for ln in range(call.lineno, (call.end_lineno or call.lineno) + 1))
@@ -531,7 +688,7 @@ class _Tracer:
                     self._walk(path, a, True, bind, depth, bound)
                 return
             if isinstance(recv, ast.Name) and recv.id in ("self", "cls"):
-                target = self._method(path, verb)
+                target = self._self_method(call, verb)
                 if target is not None:
                     self._enter(path, call, target, keys, bind, depth)
                     return
@@ -540,8 +697,8 @@ class _Tracer:
             if recv is not None:
                 self._walk(path, recv, keys, bind, depth, bound)
         elif isinstance(f, ast.Name):
-            target = self._method(path, f.id) if f.id not in bound else None
-            if target is not None and _params(target[1])[:1] not in (["self"], ["cls"]):
+            target = self._module_func(path, f.id) if f.id not in bound else None
+            if target is not None:
                 self._enter(path, call, target, keys, bind, depth)
                 return
         else:
@@ -553,11 +710,12 @@ class _Tracer:
             self._walk(path, k.value, keys or k.arg not in _DATA_KEYWORDS, bind, depth, bound)
 
     def _enter(self, path, call, target, keys, bind, depth) -> None:
-        """`self.<메서드>(…)`·같은 범위 함수 — 그 return 식들을 인자를 이어서 따라간다."""
+        """`self.<메서드>(…)`·같은 범위 함수 — 그 return 식들을 인자를 이어서 따라간다. 이름 없는 키워드는 그 함수의 `**` 매개변수로, `**<사전>` 펼침은 그 사전으로 잇는다."""
         p2, fn = target
         params = _params(fn)
         if params[:1] in (["self"], ["cls"]):
             params = params[1:]
+        kw = _kwarg_of(fn)
         given: dict = {}
         for i, a in enumerate(call.args):
             if isinstance(a, ast.Starred):
@@ -565,18 +723,22 @@ class _Tracer:
             if i < len(params):
                 given[(id(fn), params[i])] = (path, a, bind)
         for k in call.keywords:
-            if k.arg in params:
+            if k.arg is None:
+                given[(id(fn), "**")] = (path, k.value, bind)
+            elif k.arg in params:
                 given[(id(fn), k.arg)] = (path, k.value, bind)
+            elif kw is not None:
+                given[(id(fn), "**" + k.arg)] = (path, k.value, bind)
+        memo = ("enter", id(call), keys, tuple(sorted((k[1], id(v[1])) for k, v in bind.items())))
+        if memo in self.seen:
+            return
+        self.seen.add(memo)
         for node in _own_nodes(fn):
             if isinstance(node, ast.Return) and node.value is not None:
                 self.expr(p2, node.value, keys=keys, bind=given, depth=depth + 1)
 
-    def name(self, path: str, fn, name: str, before: int, *, keys: bool, bind: dict, depth: int) -> None:
-        """이름 하나 — 그 함수에서 그 줄 앞의 가장 가까운 대입(그 뒤 그 이름을 바꾸는 문장까지), 없으면 함수 인자(이은 호출의 인자 → 범위 안 호출 자리 → 받는 값)."""
-        key = (path, id(fn), name, before, keys)
-        if fn is None or key in self.seen or depth > _TRACE_DEPTH:
-            return
-        self.seen.add(key)
+    def _assigned(self, fn, name: str, before: int):
+        """그 함수에서 그 줄 앞의 가장 가까운 대입 `(줄, 값)` — for·with·`:=`도. 없으면 None."""
         latest = None
         for node in _own_nodes(fn):
             line = getattr(node, "lineno", 0)
@@ -593,26 +755,100 @@ class _Tracer:
                 value = next((i.context_expr for i in node.items if i.optional_vars is not None and name in _bound_names(i.optional_vars)), None)
             if value is not None and (latest is None or line >= latest[0]):
                 latest = (line, value)
+        return latest
+
+    def name(self, path: str, fn, name: str, before: int, *, keys: bool, bind: dict, depth: int) -> None:
+        """이름 하나 — 그 함수에서 그 줄 앞의 가장 가까운 대입(그 뒤 그 이름을 바꾸는 문장까지), 없으면 함수 인자(이은 호출의 인자 → MRO로 거른 호출 자리 → 받는 값).
+        `__init__`의 매개변수는 들어오는 데이터가 아니다(R3-5z ㊲ 4)."""
+        if fn is None or self._over(depth):
+            return
+        key = (path, id(fn), name, before, keys, id(bind.get((id(fn), name), (None, None))[1]))
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        latest = self._assigned(fn, name, before)
         if latest is not None:
             self.expr(path, latest[1], keys=keys, bind=bind, depth=depth + 1)
             self._changes(path, fn, name, latest[0], before, keys, bind, depth)
             return
         params = _params(fn)
-        if name not in params:
+        if name not in params or fn.name == "__init__":
             return
         if (id(fn), name) in bind:
             p0, arg, outer = bind[(id(fn), name)]
             self.expr(p0, arg, keys=keys, bind=outer, depth=depth + 1)
             return
+        if (id(fn), "**") in bind:
+            p0, spread, outer = bind[(id(fn), "**")]
+            self._spread(p0, spread, name, keys=keys, bind=outer, depth=depth + 1)
+            return
         at = params.index(name) - (1 if params[:1] in (["self"], ["cls"]) else 0)
-        had = len(self.origins)
-        for p0, call in self.calls.get(fn.name, []):
+        had, was_cut = len(self.origins), self.cut
+        for p0, call in self._sites(fn):
             arg = next((k.value for k in call.keywords if k.arg == name), None)
             if arg is None and 0 <= at < len(call.args) and not any(isinstance(a, ast.Starred) for a in call.args[:at + 1]):
                 arg = call.args[at]
-            self.expr(p0, arg, keys=keys, depth=depth + 1)
-        if len(self.origins) == had and not keys:
+            if arg is not None:
+                self.expr(p0, arg, keys=keys, depth=depth + 1)
+            else:
+                for k in call.keywords:
+                    if k.arg is None:
+                        self._spread(p0, k.value, name, keys=keys, bind={}, depth=depth + 1)
+        # 호출 자리가 출처를 못 대면 받는 값 — 상한에 잘려 못 댄 것은 아니다(R3-5z ㊲ 3)
+        if len(self.origins) == had and not keys and not (self.cut and not was_cut):
             self.origins.setdefault(f"param:{fn.name}.{name}", None)
+
+    def _kwarg(self, path: str, fn, key: str, *, keys: bool, bind: dict, depth: int) -> None:
+        """`**` 매개변수의 키 — 이은 호출의 같은 이름 키워드(또는 `**<사전>` 펼침), 없으면 MRO로 거른 호출 자리의 같은 이름 키워드. 부르는 자리가 없을 때만 받는 값
+        (R3-5z ㊲ 1 — 매개변수로 안 보여 끊기고, 펼침 자리에서 인자 짝을 못 지어 받는 값으로 떨어졌다)."""
+        if fn is None or self._over(depth):
+            return
+        memo = ("**", id(fn), key, keys, id(bind.get((id(fn), "**" + key), bind.get((id(fn), "**"), (None, None)))[1]))
+        if memo in self.seen:
+            return
+        self.seen.add(memo)
+        if (id(fn), "**" + key) in bind:
+            p0, arg, outer = bind[(id(fn), "**" + key)]
+            self.expr(p0, arg, keys=keys, bind=outer, depth=depth + 1)
+            return
+        if (id(fn), "**") in bind:
+            p0, spread, outer = bind[(id(fn), "**")]
+            self._spread(p0, spread, key, keys=keys, bind=outer, depth=depth + 1)
+            return
+        sites = self._sites(fn)
+        for p0, call in sites:
+            arg = next((k.value for k in call.keywords if k.arg == key), None)
+            if arg is not None:
+                self.expr(p0, arg, keys=keys, depth=depth + 1)
+                continue
+            for k in call.keywords:
+                if k.arg is None:
+                    self._spread(p0, k.value, key, keys=keys, bind={}, depth=depth + 1)
+        if not sites and not keys:
+            self.origins.setdefault(f"param:{fn.name}.**{key}", None)
+
+    def _spread(self, path: str, node, key: str, *, keys: bool, bind: dict, depth: int) -> None:
+        """`**<식>` 펼침에서 그 키의 값 — 사전 리터럴·`dict(…)`의 그 키, 부른 쪽의 `**` 매개변수면 그 함수의 그 키, 이름이면 그 대입."""
+        if self._over(depth):
+            return
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if k is None:
+                    self._spread(path, v, key, keys=keys, bind=bind, depth=depth + 1)
+                elif isinstance(k, ast.Constant) and k.value == key:
+                    self.expr(path, v, keys=keys, bind=bind, depth=depth + 1)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+            for k in node.keywords:
+                if k.arg == key:
+                    self.expr(path, k.value, keys=keys, bind=bind, depth=depth + 1)
+                elif k.arg is None:
+                    self._spread(path, k.value, key, keys=keys, bind=bind, depth=depth + 1)
+        elif isinstance(node, ast.Name):
+            fn = self.fn_of.get(id(node))
+            if fn is not None and _kwarg_of(fn) == node.id:
+                self._kwarg(path, fn, key, keys=keys, bind=bind, depth=depth + 1)
+            elif fn is not None and (latest := self._assigned(fn, node.id, node.lineno)) is not None:
+                self._spread(path, latest[1], key, keys=keys, bind=bind, depth=depth + 1)
 
     def _changes(self, path, fn, name, after: int, before: int, keys, bind, depth) -> None:
         """대입과 쓰는 줄 사이에서 그 이름을 바꾸는 문장 — `x[…] = v`·`x.<속성> = v`·`x.append(v)`·`x[…].replace(…, inplace=True)`."""
@@ -652,6 +888,15 @@ class _Tracer:
             up = self.parent.get(id(up))
         self.name(path, self.fn_of.get(id(node)), node.id, node.lineno, keys=False, bind={}, depth=0)
 
+    def run(self, step) -> Flow:
+        """한 흐름 — 파이썬 재귀 한도에 닿아도 던지지 않고 잘림으로 둔다."""
+        self.reset()
+        try:
+            step()
+        except RecursionError:
+            self.cut = True
+        return self.flow()
+
 
 def _merge_operands(call, modules: set[str]):
     """병합 호출의 `(왼쪽 식, 오른쪽 식)` — `x.merge(y)`는 x·y, `pd.merge(x, y)`(받는 쪽이 모듈 이름)는 첫 두 인자, 키워드 `left=`·`right=`도."""
@@ -663,58 +908,84 @@ def _merge_operands(call, modules: set[str]):
 
 
 def _with_flows(m: MergeHit, flows: dict, by_source: dict, made: list[tuple[str, str, str, int]]) -> MergeHit:
-    """병합식에 쪽마다 출처·NA 바꾸기, 그 쪽 피연산자의 길에 있는 키를 만든 자리와 그 프레임의 출처를 싣는다(R3-5z ㉟)."""
+    """병합식에 쪽마다 출처·NA 바꾸기·잘림, 그 쪽 피연산자의 길에 있는 키를 만든 자리와 그 프레임의 출처·쪽을 싣는다(R3-5z ㉟·㊲). 키 이름이 두 쪽에 같으면 그 자리가 길에
+    있는 피연산자, 둘 다면 그 프레임의 출처가 든 피연산자 쪽이다(㊲ 5 — 걷기가 늘 왼쪽으로 보아 오른쪽에서 만든 키의 상대가 자기 자신이 됐다)."""
     empty = Flow((), frozenset(), ())
     left, right = flows.get((m.path, m.line), (empty, empty))
-    sources = [s for s in made if (s[0] in m.left and (s[2], s[3]) in left.lines) or (s[0] in m.right and (s[2], s[3]) in right.lines)]
+    sources, sides = [], {}
+    for s in made:
+        col = s[0]
+        on = [side for side, keys, flow in (("left", m.left, left), ("right", m.right, right)) if col in keys and (s[2], s[3]) in flow.lines]
+        if not on:
+            continue
+        if len(on) > 1:
+            mine = set(by_source.get((col, s[2], s[3]), empty).origins)
+            picked = [side for side in on if mine & set((left if side == "left" else right).origins)]
+            on = picked if len(picked) == 1 else on[:1]
+        sources.append(s)
+        sides[col] = on[0]
+    cut = [side for side, flow in (("left", left), ("right", right)) if flow.cut]
+    cut += [s[0] for s in sources if by_source.get((s[0], s[2], s[3]), empty).cut]
     return m.model_copy(update={"sources": sources, "left_from": list(left.origins), "right_from": list(right.origins),
                                 "source_from": {s[0]: list(by_source.get((s[0], s[2], s[3]), empty).origins) for s in sources},
+                                "source_side": sides, "cut": cut,
                                 "nulls": [("left", *n) for n in left.nulls] + [("right", *n) for n in right.nulls]})
 
 
-def merge_flows(texts: dict[str, str], reads: dict, within: list[str]) -> dict[tuple[str, int], tuple[Flow, Flow]]:
+def _deep():
+    """추적 동안만 파이썬 재귀 한도를 올린다 — 걸음 상한(`_TRACE_HOPS`) 안의 긴 길이 한도에 먼저 닿지 않게. 돌려놓을 값을 돌려준다."""
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old, 10000))
+    return old
+
+
+def merge_flows(texts: dict[str, str], reads: dict, within: list[str], *, hier: dict | None = None,
+                start: tuple[str, int] | None = None) -> dict[tuple[str, int], tuple[Flow, Flow]]:
     """`within` 파일의 병합 호출마다 `(파일, 줄) → (왼쪽 흐름, 오른쪽 흐름)`(R3-5z ㉟). `merge_pairs`와 같은 호출(리터럴 키)만, 한 줄에 첫 것. 따라가는 범위는 `texts`
-    전부. 깨진 파일은 없음 — 던지지 않는다."""
+    전부. `hier`·`start`는 클래스 MRO와 추적을 시작한 클래스(R3-5z ㊲ 2). 깨진 파일은 없음 — 던지지 않는다."""
     trees = _parse_all(texts)
-    tracer = _Tracer(trees, reads)
+    tracer = _Tracer(trees, reads, hier=hier, start=start)
     out: dict[tuple[str, int], tuple[Flow, Flow]] = {}
-    for path in within:
-        if path not in trees:
-            continue
-        lines = {i for i, *_ in merge_pairs(texts[path])}
-        for call in ast.walk(trees[path]):
-            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "merge" and call.lineno in lines):
+    old = _deep()
+    try:
+        for path in within:
+            if path not in trees:
                 continue
-            sides = []
-            for operand in _merge_operands(call, tracer.modules.get(path, set())):
-                tracer.reset()
-                tracer.expr(path, operand)
-                sides.append(tracer.flow())
-            out.setdefault((path, call.lineno), (sides[0], sides[1]))
+            lines = {i for i, *_ in merge_pairs(texts[path])}
+            for call in ast.walk(trees[path]):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "merge" and call.lineno in lines):
+                    continue
+                sides = [tracer.run(lambda operand=operand: tracer.expr(path, operand)) for operand in _merge_operands(call, tracer.modules.get(path, set()))]
+                out.setdefault((path, call.lineno), (sides[0], sides[1]))
+    finally:
+        sys.setrecursionlimit(old)
     return out
 
 
-def source_flows(texts: dict[str, str], reads: dict, made: list[tuple[str, str, str, int]]) -> dict[tuple[str, str, int], Flow]:
+def source_flows(texts: dict[str, str], reads: dict, made: list[tuple[str, str, str, int]], *, hier: dict | None = None,
+                 start: tuple[str, int] | None = None) -> dict[tuple[str, str, int], Flow]:
     """키를 만든 자리 `(열, 입력 필드, 파일, 줄)`마다 그 필드를 읽는 프레임(`<프레임>.get("<필드>")`·`<프레임>["<필드>"]`의 `<프레임>`)의 흐름 — `(열, 파일, 줄) → 흐름`
     (R3-5z ㉟ — 재생 판 #45 2). 자리를 못 찾으면 빈 흐름."""
     trees = _parse_all(texts)
-    tracer = _Tracer(trees, reads)
+    tracer = _Tracer(trees, reads, hier=hier, start=start)
     out: dict[tuple[str, str, int], Flow] = {}
-    for col, field, path, line in made:
-        tracer.reset()
-        node = None
-        for n in (ast.walk(trees[path]) if path in trees else ()):
-            if getattr(n, "lineno", None) != line:
-                continue
-            if isinstance(n, ast.Subscript) and _column(n) == field:
-                node = n.value
-            elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and n.args
-                  and isinstance(n.args[0], ast.Constant) and n.args[0].value == field):
-                node = n.func.value
-            if node is not None:
-                tracer.frame_at(path, node)
-                break
-        out[(col, path, line)] = tracer.flow()
+    old = _deep()
+    try:
+        for col, field, path, line in made:
+            node = None
+            for n in (ast.walk(trees[path]) if path in trees else ()):
+                if getattr(n, "lineno", None) != line:
+                    continue
+                if isinstance(n, ast.Subscript) and _column(n) == field:
+                    node = n.value
+                elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and n.args
+                      and isinstance(n.args[0], ast.Constant) and n.args[0].value == field):
+                    node = n.func.value
+                if node is not None:
+                    break
+            out[(col, path, line)] = tracer.run(lambda node=node, path=path: tracer.frame_at(path, node) if node is not None else None)
+    finally:
+        sys.setrecursionlimit(old)
     return out
 
 
@@ -1493,8 +1764,10 @@ class DeployedCode(DeployedCodePort):
         extra = [p for cid in linked_ids for p in self._member_files(cid) if p in snap]
         texts = {p: snap.get(p, "") for p in dict.fromkeys([*files, *extra])}
         reads = self._read_lines(sym.repo, set(texts))
-        flows = merge_flows(texts, reads, files)
-        by_source = source_flows(texts, reads, made) if made else {}
+        # 클래스 MRO(C3)와 시작 클래스(R3-5z ㊲ 2) — `self.<메서드>`·`self.<속성>`·인자를 거슬러 갈 호출 자리를 그것으로 푼다.
+        hier, start = self._class_orders(sym.repo, set(texts)), (sym.file, sym.line)
+        flows = merge_flows(texts, reads, files, hier=hier, start=start)
+        by_source = source_flows(texts, reads, made, hier=hier, start=start) if made else {}
         merges = [_with_flows(m, flows, by_source, made) for m in merges]
         # 같은 범위의 컬럼 이름 변환(R3-5z ⑳ — 측정 #35 후속 1) — 병합 키를 만든 코드의 필드 이름이 변환 뒤 이름이면 걷기가 입력 행의 키를 이 단계로 바꿔 잇는다.
         # 조회 범위만 이은 컴포넌트 클래스가 진입에서 닿는 멤버 파일까지(⑳b — 측정 #36 걷기: 변환은 컴포넌트의 부모 파일에 있었다). 비교 범위는 안 넓힌다.
@@ -1675,6 +1948,16 @@ class DeployedCode(DeployedCodePort):
                 if r.direction == "reads" and tok not in out.get((s.file, r.line), ()):
                     out[(s.file, r.line)] = (*out.get((s.file, r.line), ()), tok)
         return out
+
+    def _class_orders(self, repo: str, scope: set[str]) -> dict[tuple[str, int], list[tuple[str, int]]]:
+        """범위 파일의 클래스마다 MRO(C3) — `(파일, 정의 줄)`로. 부모는 인덱스의 `inherits`(정의 차례)라 범위 밖 파일의 부모도 차례에 든다(R3-5z ㊲ 2)."""
+        bases: dict[int, list[int]] = {}
+        for e in self._index.edges:
+            if e.type == "inherits":
+                bases.setdefault(e.src, []).append(e.dst)
+        at = {s.id: (s.file, s.line) for s in self._index.symbols if s.kind == "class" and s.repo == repo}
+        return {at[s.id]: [at[c] for c in c3_order(s.id, lambda c: bases.get(c, [])) if c in at]
+                for s in self._index.symbols if s.kind == "class" and s.repo == repo and s.file in scope}
 
     def _member_files(self, sid: int) -> list[str]:
         """그 클래스 파일과 진입에서 닿는 부모 메서드 파일 — 클래스마다 한 번(`reachable_members`는 부모 메서드마다 엣지를 훑는다)."""

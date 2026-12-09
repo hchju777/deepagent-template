@@ -135,10 +135,11 @@ class _Side(NamedTuple):
     lacking: bool = False      # 출처는 아는데 읽은 입력이 그것을 못 댄다(안 읽음·키 필드 없음) — 표본이면 셀 수 있다(R3-5z ㉞)
 
 
-def _side(origins, inputs, fields, m) -> _Side:
+def _side(origins, inputs, fields, m, cut: bool = False) -> _Side:
     """출처와 맞는 읽은 입력 중 키 필드(전부)를 가진 꼭 하나(R3-5z ㊱). 못 정하면 그 까닭."""
     if not origins:
-        return _Side(None, why="코드에서 그 프레임이 어디서 오는지 못 따라갔다")
+        # 추적이 상한에 잘렸으면 그렇게 적는다 — 받는 값으로 떨어뜨리지 않는다(R3-5z ㊲ 3)
+        return _Side(None, why="코드에서 그 프레임이 어디서 오는지 못 따라갔다" + ("(추적 상한에서 잘렸다)" if cut else ""))
     matched = [e for e in inputs if _origin_matches(origins, e[-1])]
     if not matched:
         return _Side(None, why=f"그 프레임은 {_shown_origins(origins)}에서 오는데 이 걷기가 그 입력을 안 읽었다", lacking=True)
@@ -182,7 +183,7 @@ def join_unmatched(merges, inputs) -> list[tuple[Any, str]]:
     out = []
     for m in merges:
         fields = f"키 필드({'+'.join(m.left)} ↔ {'+'.join(m.right)})"
-        a, b = _side(m.left_from, inputs, m.left, m), _side(m.right_from, inputs, m.right, m)
+        a, b = _side(m.left_from, inputs, m.left, m, "left" in m.cut), _side(m.right_from, inputs, m.right, m, "right" in m.cut)
         if a.entry is None or b.entry is None:
             parts = [f"{side} — {s.why}" for side, s in (("왼쪽", a), ("오른쪽", b)) if s.entry is None]
             out.append((m, f"{fields}의 입력을 못 정했다: {' · '.join(parts)}"))
@@ -230,7 +231,7 @@ def fill_source(merges, watch: tuple[str, str] | None, inputs) -> str:
         if not m.chained or m.chained[1] != value:
             continue
         for col, src, path, line in m.sources:
-            mine = _side(m.source_from.get(col, []), inputs, [src], m)
+            mine = _side(m.source_from.get(col, []), inputs, [src], m, col in m.cut)
             if mine.entry is None:
                 continue
             label, rows, key = mine.entry[0], mine.entry[2], mine.keys[0]
@@ -255,11 +256,24 @@ def _examples(values: list) -> str:
     return f"(예: {', '.join(repr(v) for v in shown[:3])}{', …' if len(shown) > 3 else ''})" if shown else ""
 
 
-def _other(m, col: str) -> tuple[str, str | None, list[str]]:
-    """키 열의 상대 — `(상대 열, 상대 키를 만든 입력 필드 또는 None, 상대 쪽 출처)`. 상대 키도 입력 필드로 만들었으면 그 프레임의 출처, 아니면 병합 호출의 다른 피연산자의 출처."""
-    other = m.right[m.left.index(col)] if col in m.left else m.left[m.right.index(col)]
+def _key_side(m, col: str) -> str:
+    """키 열을 만든 자리가 있는 쪽 — 병합식 조회가 실은 쪽(`source_side`), 없으면 열이 든 쪽(왼쪽 먼저). 키 이름이 두 쪽에 같으면(`on=`) 열 이름으로는 못 가른다(R3-5z ㊲ 5:
+    늘 왼쪽으로 보아 오른쪽 피연산자에서 만든 키의 상대가 자기 자신이 됐다)."""
+    side = m.source_side.get(col)
+    if side == "right" and col in m.right or side == "left" and col in m.left:
+        return side
+    return "left" if col in m.left else "right"
+
+
+def _other(m, col: str) -> tuple[str, str | None, list[str], bool]:
+    """키 열의 상대 — `(상대 열, 상대 키를 만든 입력 필드 또는 None, 상대 쪽 출처, 그 추적이 잘렸나)`. 상대 키도 입력 필드로 만들었으면 그 프레임의 출처, 아니면 병합 호출의
+    다른 피연산자의 출처."""
+    side = _key_side(m, col)
+    other = m.right[m.left.index(col)] if side == "left" else m.left[m.right.index(col)]
     o_src = next((s for c, s, _, _ in m.sources if c == other and c != col), None)
-    return other, o_src, (m.source_from.get(other, []) if o_src else (m.right_from if col in m.left else m.left_from))
+    o_side = "right" if side == "left" else "left"
+    return (other, o_src, m.source_from.get(other, []) if o_src else (m.right_from if side == "left" else m.left_from),
+            (other in m.cut) if o_src else (o_side in m.cut))
 
 
 def join_pairs(merges, inputs) -> list[Pairs]:
@@ -274,13 +288,14 @@ def join_pairs(merges, inputs) -> list[Pairs]:
         for col, src, path, line in m.sources:
             if col not in m.left and col not in m.right:
                 continue
-            side, o_side = ("left", "right") if col in m.left else ("right", "left")
-            other, o_src, o_origins = _other(m, col)
-            mine = _side(m.source_from.get(col, []), inputs, [src], m)
+            side = _key_side(m, col)
+            o_side = "right" if side == "left" else "left"
+            other, o_src, o_origins, o_cut = _other(m, col)
+            mine = _side(m.source_from.get(col, []), inputs, [src], m, col in m.cut)
             if mine.entry is None:
                 out.append(Pairs(m, col, "", False, f"입력 쪽 — {mine.why}", mine.lacking))
                 continue
-            theirs = _side(o_origins, inputs, [o_src or other], m)
+            theirs = _side(o_origins, inputs, [o_src or other], m, o_cut)
             if theirs.entry is None or theirs.entry[1] == mine.entry[1]:
                 why = f"상대 쪽 — {theirs.why}" if theirs.entry is None else f"두 쪽이 같은 입력 {mine.entry[0]}이다"
                 out.append(Pairs(m, col, "", False, why))
@@ -311,7 +326,7 @@ def _lacks_source(m, inputs) -> bool:
         origins = m.source_from.get(col, [])
         if (col in m.left or col in m.right) and any(o.startswith(("param:", "topic:")) for o in origins):
             if _side(origins, inputs, [src], m).lacking:
-                other, o_src, o_origins = _other(m, col)
+                other, o_src, o_origins, _ = _other(m, col)
                 if _side(o_origins, inputs, [o_src or other], m).entry is not None:
                     return True
     return False

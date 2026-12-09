@@ -2267,3 +2267,105 @@ async def test_c8_모양의_걷기는_L54_L184_키의_입력을_원천_메시지
     assert walk.stopped.startswith("입력이 다 정상 — LineMerger · ") and not any("입력을 못 정했다" in n for n in walk.notes)
     plain, plain_runner = await walked(False)
     assert walk.hops == plain.hops and walk.rungs == plain.rungs and walk.reads == plain.reads and runner.ran == plain_runner.ran
+
+
+# ── R3-5z ㊲ — 같은 이름 키의 쪽·잘린 추적·c-8 모양 2(프레임 출처 추적 고치기) ──
+
+def test_join_pairs는_같은_이름_키를_만든_자리의_쪽으로_입력과_상대를_고르고_잘린_추적은_못_따라갔다로_적는다():
+    """사람 요청 12-09 5: 키 이름이 두 쪽에 같으면(`on=`) 열이 왼쪽 키에 있다는 것만으로 왼쪽으로 보아, 오른쪽 피연산자에서 만든 키의 상대가 자기 자신이 됐다. 병합식 조회가
+    실은 쪽(`source_side`)으로 고른다. 3: 추적이 상한에 잘린 쪽(`cut`)은 받는 값이 아니라 `못 따라갔다(추적 상한에서 잘렸다)`."""
+    from src.application.walk import join_pairs, join_unmatched
+    from src.domain.case import MergeHit
+
+    m = MergeHit(path="m.py", line=9, text="", left=["lk"], right=["lk"], how="inner", sources=[("lk", "lc", "m.py", 5)], source_side={"lk": "right"},
+                 source_from={"lk": ["param:run.records"]}, left_from=["rediskey:cal"], right_from=["param:run.records"])
+    cal = ("cal", "e1", [{"lk": "A0", "lc": "A0"}, {"lk": "C1", "lc": "C1"}], "rediskey:cal")
+    msg = ("src.t[0]@7", "e2", [{"lc": "A0"}, {"lc": "Z0"}], "topic:src.t")
+    [got] = join_pairs([m], [cal, msg])
+    assert got.fact == "m.py:L9(inner) 키 lk ← 입력 필드 lc(m.py:L5): src.t[0]@7 2행 중 키 공백 0 · cal.lk에 있는 값 1행(예: 'A0') · 없는 값 1행(예: 'Z0')"
+    [cut] = join_pairs([m.model_copy(update={"source_from": {"lk": []}, "cut": ["lk"]})], [cal, msg])
+    assert cut.why == "입력 쪽 — 코드에서 그 프레임이 어디서 오는지 못 따라갔다(추적 상한에서 잘렸다)"
+    [(_, why)] = join_unmatched([MergeHit(path="m.py", line=3, text="", left=["a"], right=["b"], right_from=["rediskey:cal"], cut=["left"])],
+                                [("cal", "e1", [{"b": 1}], "rediskey:cal")])
+    assert why == "키 필드(a ↔ b)의 입력을 못 정했다: 왼쪽 — 코드에서 그 프레임이 어디서 오는지 못 따라갔다(추적 상한에서 잘렸다)"
+
+
+async def test_c8_모양_2의_걷기는_kwargs_단계와_파이프라인을_거쳐_같은_이름_키도_원천_메시지_쪽으로_세고_두_쪽이_같은_입력이_없다():
+    """사람 요청 12-09 완료 기준(c-8)의 모양: 처리 클래스가 파이프라인 단계를 `**kwargs`로 받고 파이프라인이 기반 읽기에서 기준표·달력을 읽는다. 첫 병합(outer)의 작업조 키는
+    원천 3,200행 중 공백 3,077(NA 0 · 짝 0)이고 기준표에 있는 값 0 · 없는 값 123 — 멈춤 꼬리. 같은 병합의 같은 이름 키 둘은 1446/655, 마지막 병합(`on=` 같은 이름 키) 대
+    달력 282/1819. 두 쪽이 같은 입력·못 정한 키가 없다. 홉·다음 칸·읽기는 병합식 없이 돈 걷기와 같다."""
+    from src.domain.envelope import ProbeResult
+    from src.infrastructure.deployed_code import DeployedCode
+    from src.knowledge import index as ix
+    from src.knowledge.flow import Name
+    from src.knowledge.schema import Deployment, Service, Topology
+    from tests.support import LM2, line_merge2_source
+
+    text = line_merge2_source()
+    files = {"wk/__init__.py": "", LM2: text}
+
+    class Reader:
+        async def snapshot(self, repo, commit):
+            return ProbeResult.succeeded(dict(files), source="s", clock=lambda: T0)
+
+    class Src:
+        async def files(self):
+            return sorted(files)
+
+        async def read(self, path):
+            return files.get(path)
+
+    def at(snippet):
+        return next(i for i, line in enumerate(text.splitlines(), 1) if snippet in line)
+
+    code = DeployedCode(Reader(), Topology(services={"proc": Service(repo="dt-proc", role="가공한다")}), Deployment(), gbm="mx", fct="gumi", clock=lambda: T0)
+    code.attach_index(await ix.build_index({"dt-proc": Src()}, names=[Name("rediskey", "ref:master", "redis_key.master"), Name("rediskey", "cal:days", "redis_key.calendar"),
+                                                                       Name("rediskey", "audit:rows", "redis_key.audit")], commits={"dt-proc": "c2"}))
+
+    def line_of(i):
+        if i < 1099:
+            return "", ""
+        return ("N0", "A0") if i < 1099 + 282 else ("N1", "A1") if i < 1099 + 1446 else ("X0", "Z0")
+    source = {"rows": [{"wg_code": " " if i < 3077 else "L9", "line_nm": line_of(i)[0], "line_cd": line_of(i)[1]} for i in range(3200)]}
+    master = [{"main_key": None if k % 4 == 0 else f"G{k}", "line_name": f"N{k}", "line_key": f"A{k}", "wg_name": f"n{k}"} for k in range(9)]
+    calendar = [{"line_key": "A0" if i % 3 == 0 else f"C{i}", "line_cd": f"A{i % 9}", "day": i} for i in range(789)]
+    out_rows = [{"code": f"A{i}", "wg": "-", "lvl": "x"} for i in range(3)]
+    pointer = {"topic": "src.t", "partition": 0, "offset": 7}
+    table = {("code.resources", "W0"): _res("W0", [("in:{line}", "rediskey")]),
+             ("redis.get", "in:L1"): {"type": "string", "value": json.dumps({"record": out_rows, "metadata": {"event_type": "LineMerger2", "source": pointer}})},
+             ("code.resources", "LineMerger2"): _res("LineMerger2", [("cal:days", "rediskey"), ("ref:master", "rediskey")]),
+             ("redis.get", "cal:days"): {"type": "string", "value": json.dumps(calendar)},
+             ("redis.get", "ref:master"): {"type": "string", "value": json.dumps(master)},
+             ("kafka.message_at", "src.t"): {**pointer, "begin": 0, "end": 9, "found": True, "bytes": 30,
+                                              "message": {"partition": 0, "offset": 7, "timestamp": None, "key": None, "value": source}}}
+    w0 = _Lookup({("W0", (("lvl", "x"), ("wg", "-"))): FilterScan(hits=[HIT], checked=["wg", "lvl"], files=["w0.py", "proc/job.py"])})
+
+    async def walked(with_merges: bool):
+        async def lookup(name, *, fields, **params):
+            if name != "LineMerger2":
+                return await w0(name, fields=fields, **params)
+            scan = await code.filter_lines(name, fields=fields)
+            return scan if with_merges else scan.model_copy(update={"merges": []})
+        runner = _Reads(table)
+        walk = (await run_walk(_state(), runner=runner, classes=frozenset({"W0", "LineMerger2"}), class_services={"W0": ("a",), "LineMerger2": ("a",)},
+                               lookup=lookup, clock=lambda: T0))["walk"]
+        return walk, runner
+
+    walk, runner = await walked(True)
+    out, days, key, na = at("out = master.merge"), at("days = kwargs"), at('{"wg": r.get("wg_code")'), at(".replace(")
+    head = f"{LM2}:L{out}(outer) 키"
+    first = (f"{head} wg ← 입력 필드 wg_code({LM2}:L{key}): src.t[0]@7 3200행 중 키 공백 3077(NA 0행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 {LM2}:L{na}) · "
+             "ref:master.main_key에 있는 값 0행 · 없는 값 123행(예: 'L9')")
+    facts = [f for f in walk.facts if "병합 짝" in f]
+    assert f"LineMerger2: 병합 짝 {first}" in facts
+    assert walk.unpaired == f"병합 짝 0 — 채움값 fillna('-')은 짝 없음의 결과: {first}" and walk.unpaired in walk.stopped
+    blank = f"키 공백 1099(NA 1099행 · 상대와 짝 0행 — 병합 전 NA 바꾸기 {LM2}:L{na})"
+    assert any(f.startswith(f"LineMerger2: 병합 짝 {head} line_name ← 입력 필드 line_nm") and f"{blank} · ref:master.line_name에 있는 값 1446행(예: 'N0', 'N1') · 없는 값 655행(예: 'X0')" in f
+               for f in facts)
+    assert any(f.startswith(f"LineMerger2: 병합 짝 {head} line_key ← 입력 필드 line_cd") and f"{blank} · ref:master.line_key에 있는 값 1446행(예: 'A0', 'A1') · 없는 값 655행(예: 'Z0')" in f
+               for f in facts)
+    assert any(f.startswith(f"LineMerger2: 병합 짝 {LM2}:L{days}(inner) 키 line_key ← 입력 필드 line_cd") and "cal:days.line_key에 있는 값 282행(예: 'A0') · 없는 값 1819행" in f
+               for f in facts)
+    assert len(facts) == 4 and not any("두 쪽이 같은 입력" in n or "입력을 못 정했다" in n for n in walk.notes)
+    plain, plain_runner = await walked(False)
+    assert walk.hops == plain.hops and walk.rungs == plain.rungs and walk.reads == plain.reads and runner.ran == plain_runner.ran

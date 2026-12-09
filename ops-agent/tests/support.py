@@ -419,3 +419,65 @@ def line_merge_source() -> str:
 
 
 LM = "wk/line_merge.py"
+
+
+# ── R3-5z ㊲ — c-8 모양 고정물 2(프레임 출처 추적 고치기): 처리 클래스 → 파이프라인 → 기반 읽기, `**kwargs` 단계, 같은 이름 메서드를 가진 다른 클래스, 같은 이름 키 ──
+
+LM2 = "wk/line_merge2.py"
+
+
+def line_merge2_source() -> str:
+    """c-8 모양 2 — 처리 클래스(`LineMerger2`)가 파이프라인(`Pipeline`)의 단계를 `**kwargs`로 받고, 파이프라인은 기반 읽기(`Reader`)에서 기준표·달력을 읽는다. 원천 행은
+    파이프라인 진입 인자. 첫 병합(outer)은 기준표 ⋈ 원천 라인(키 셋 중 둘은 두 쪽 이름이 같다), 마지막 병합(inner)은 달력 ⋈ 원천 라인(`on=` — 같은 이름 키). 앞에 정의된
+    다른 클래스(`Audit`)가 같은 이름 메서드(`lines`)를 갖고 자기 것을 부른다."""
+    return '''"""라인 병합 2 — 처리 클래스가 파이프라인 단계로 원천 행을 기준표·달력과 잇는다."""
+import json
+
+import numpy as np
+import pandas as pd
+
+
+class Audit:
+    def lines(self, rows):
+        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["audit"]) or "[]"))
+
+    def check(self, rows):
+        return self.lines(rows)
+
+
+class Reader:
+    def read_master(self):
+        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["master"]) or "[]"))
+
+    def read_calendar(self):
+        raw = self.redis.get(self.cfg["redis_key"]["calendar"])
+        return pd.DataFrame(json.loads(raw or "[]"))
+
+
+class Pipeline(Reader):
+    def run(self, records):
+        src = pd.DataFrame(records).replace("", np.nan)
+        return self.stage(frame=self.lines(src), master=self.read_master(), calendar=self.read_calendar())
+
+    def stage(self, **kwargs):
+        return self.relay(**kwargs)
+
+    def relay(self, **kw):
+        return self.join(**kw)
+
+    def lines(self, df):
+        return pd.DataFrame([{"wg": r.get("wg_code"), "line_name": r.get("line_nm"), "line_key": r.get("line_cd")}
+                             for r in df.to_dict("records")])
+
+
+class LineMerger2(Pipeline):
+    def __init__(self, options):
+        self.options = options
+
+    def join(self, **kwargs):
+        lines = kwargs.get("frame")
+        master = kwargs["master"]
+        out = master.merge(lines, left_on=["main_key", "line_name", "line_key"], right_on=["wg", "line_name", "line_key"], how="outer").fillna("-")
+        days = kwargs["calendar"].merge(lines, on="line_key", how="inner")
+        return out, days
+'''

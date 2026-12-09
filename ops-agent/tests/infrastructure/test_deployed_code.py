@@ -2182,3 +2182,185 @@ async def test_filter_lines의_병합식에는_쪽마다_출처와_NA_바꾸기_
     assert m.nulls == [("right", "", "value", "", f"{LM}:L11")]
     assert (by[184].right_from, by[184].nulls) == (["rediskey:cal:days"], [("left", "", "value", "", f"{LM}:L11"), ("right", "code", "value", "", f"{LM}:L181")])
     assert by[60].sources == [("wg", "wg_code", LM, 154)] and by[60].right_from == ["rediskey:ref:master"]
+
+
+# ── R3-5z ㊲ — 프레임 출처 추적 고치기(kwargs·MRO·긴 길·생성자·같은 이름 키) ──
+
+def _at(text: str, snippet: str) -> int:
+    return next(i for i, line in enumerate(text.splitlines(), 1) if snippet in line)
+
+
+def test_merge_flows는_kwargs의_키워드를_부르는_자리의_같은_이름_키워드로_펼침과_사전을_거쳐_따라간다():
+    """요청 1: `**kwargs`를 받는 메서드의 `kwargs.get("<이름>")`·`kwargs["<이름>"]`는 부르는 자리의 같은 이름 키워드 값이다 — 매개변수로 안 보여 끊기고, 펼침(`**kw`) 자리에서
+    인자 짝을 못 지어 "받는 값"으로 떨어졌다. 펼침이 부른 쪽의 `**kwargs`면 그 메서드를 부르는 자리로, 사전 리터럴·`dict(…)`이면 그 키로. 이은 호출(`self.pick(frame=…)`)은 그
+    자리의 키워드만. 부르는 자리가 없을 때만 받는 값."""
+    from src.infrastructure.deployed_code import merge_flows
+
+    text = ("import json\nimport pandas as pd\n\n\nclass P:\n"
+            "    def handle(self, records):\n"
+            "        src = pd.DataFrame(records)\n"
+            '        ref = pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["ref"])))\n'
+            "        self.relay(frame=src, master=ref)\n"
+            '        self.other(**{"frame": self.alt(), "master": ref})\n'
+            "        return self.step(frame=src, master=self.extra())\n\n"
+            "    def relay(self, **kw):\n"
+            "        return self.step(**kw)\n\n"
+            "    def other(self, **opts):\n"
+            "        return self.step(**dict(frame=opts['frame'], master=opts.get('master')))\n\n"
+            "    def step(self, **kwargs):\n"
+            '        frame = kwargs.get("frame")\n'
+            '        master = kwargs["master"]\n'
+            '        return frame.merge(master, on="k")\n\n'
+            "    def alt(self):\n"
+            '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["alt"])))\n\n'
+            "    def extra(self):\n"
+            '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["extra"])))\n\n'
+            "    def twice(self, records):\n"
+            "        src = pd.DataFrame(records)\n"
+            "        x = self.pick(frame=src)\n"
+            "        y = self.pick(frame=self.alt())\n"
+            '        return x.merge(y, on="k")\n\n'
+            "    def pick(self, **kw):\n"
+            '        return kw["frame"]\n\n\n'
+            "class Q:\n"
+            "    def run(self, **kwargs):\n"
+            '        return kwargs["a"].merge(kwargs["b"], on="k")\n')
+    reads = {("p.py", _at(text, '["ref"]')): ("rediskey:ref",), ("p.py", _at(text, '["alt"]')): ("rediskey:alt",),
+             ("p.py", _at(text, '["extra"]')): ("rediskey:extra",)}
+    flows = {line: (set(left.origins), set(right.origins)) for (_, line), (left, right) in merge_flows({"p.py": text}, reads, ["p.py"]).items()}
+    # 직접 부른 자리·`**kw` 펼침(relay)·사전 리터럴과 `dict(…)` 펼침(other)이 저마다 댄 것
+    assert flows[_at(text, "return frame.merge")] == ({"param:handle.records", "rediskey:alt"}, {"rediskey:ref", "rediskey:extra"})
+    assert flows[_at(text, "return x.merge")] == ({"param:twice.records"}, {"rediskey:alt"})                    # 이은 호출은 그 자리의 키워드만
+    assert flows[_at(text, 'kwargs["a"].merge')] == ({"param:run.**a"}, {"param:run.**b"})                   # 부르는 자리가 없으면 받는 값
+
+
+def test_merge_flows는_self_메서드와_호출_자리를_시작_클래스의_C3_MRO로_풀어_같은_정의만_쓴다():
+    """요청 2: `self.<메서드>`가 같은 파일의 첫 정의로 풀리고, 인자를 거슬러 갈 호출 자리에 다른 클래스의 같은 이름 메서드 호출이 섞였다. 추적을 시작한 클래스의 MRO(C3)에
+    든 클래스의 메서드에서 `self`는 그 클래스다 — 그 MRO로 정의를 풀고, 호출 자리는 그렇게 풀어 같은 정의에 닿는 것만. MRO 밖 클래스의 `self`는 그 클래스다."""
+    from src.infrastructure.deployed_code import merge_flows
+
+    text = ("import json\nimport pandas as pd\n\n\n"
+            "class Mixin:\n    def _load(self, rows):\n"
+            '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["mixin"])))\n\n\n'
+            "class Base:\n    def run(self, rows):\n        a = self._load(rows)\n        b = self._mix(rows)\n"
+            '        return a.merge(b, on="k")\n\n'
+            "    def kick(self):\n        return self.run(self.feed)\n\n\n"
+            "class A(Mixin, Base):\n    def _mix(self, rows):\n"
+            '        return pd.DataFrame(rows).merge(self._load(rows), on="j")\n\n\n'
+            "class B(Base):\n    def _load(self, rows):\n        return pd.DataFrame(rows)\n\n"
+            "    def _mix(self, rows):\n"
+            '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["b"])))\n\n\n'
+            "class C:\n    def go(self, other):\n        return self._mix(other)\n\n"
+            "    def _mix(self, rows):\n"
+            '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["c"])))\n')
+    reads = {("p.py", _at(text, '["mixin"]')): ("rediskey:mixin",), ("p.py", _at(text, '["b"]')): ("rediskey:b",), ("p.py", _at(text, '["c"]')): ("rediskey:c",)}
+    run = _at(text, 'return a.merge(b, on="k")')
+    in_a = _at(text, 'return pd.DataFrame(rows).merge(self._load(rows), on="j")')
+
+    def origins(start):
+        return {line: (left.origins, right.origins) for (_, line), (left, right) in merge_flows({"p.py": text}, reads, ["p.py"], start=start).items()}
+    a = origins(("p.py", _at(text, "class A(Mixin, Base):")))
+    assert a[run] == (("rediskey:mixin",), ("param:run.rows", "rediskey:mixin"))          # A의 MRO: A → Mixin → Base — `_load`는 Mixin의 것
+    assert a[in_a] == (("param:run.rows",), ("rediskey:mixin",))                            # C의 `self._mix(other)`는 C의 정의라 A의 호출 자리가 아니다
+    # `run`을 부르는 자리(kick)는 있지만 출처를 못 댄다(`self.feed`는 대입이 없다) — 그래도 받는 값이다(잘린 것이 아니다)
+    b = origins(("p.py", _at(text, "class B(Base):")))
+    assert b[run] == (("param:run.rows",), ("rediskey:b",))
+    # 시작 클래스를 모르면 그 메서드가 든 클래스(Base)의 MRO — 거기 `_load`가 없어 풀리지 않는다(다른 클래스의 같은 이름 정의를 고르지 않는다), 모르는 변환 호출로 본다
+    assert origins(None)[run][0] == ("param:run.rows",)
+
+
+def test_merge_flows는_긴_길을_끝까지_따라가고_상한에_잘리면_받는_값이_아니라_잘림이다():
+    """요청 3: <처리 클래스> → 파이프라인 → 기반 읽기까지 가는 긴 길이 깊이 상한에 잘려 받는 값으로 떨어졌다(잘림에 표시가 없어 호출 자리가 출처를 못 댄 것과 같게 보였다).
+    깊이는 걸음으로 세고 크게 둔다. 그래도 잘리면 그 흐름은 출처 없이 `cut` — 받는 값을 더하지 않고, 잘리기 전에 주운 출처도 버린다(덜 본 출처로 입력을 고르지 않게).
+    병합식에는 잘린 쪽이 실린다."""
+    from src.domain.case import MergeHit
+    from src.infrastructure.deployed_code import _with_flows, merge_flows
+
+    def chain(n, near=False):
+        body = ["import json", "import pandas as pd", "", "", "class P:",
+                "    def handle(self):", '        raw = self.redis.get(self.cfg["redis_key"]["deep"])', "        return self.s0(raw)", "",
+                "    def near(self):", '        return pd.DataFrame(json.loads(self.redis.get(self.cfg["redis_key"]["near"])))', ""]
+        for i in range(n):
+            body += [f"    def s{i}(self, d{i}):", f"        x{i} = d{i}", f"        return self.s{i + 1}(x{i})", ""]
+        left = "pd.concat([self.near(), pd.DataFrame(json.loads(d))])" if near else "pd.DataFrame(json.loads(d))"
+        body += [f"    def s{n}(self, d):", f'        return {left}.merge(pd.DataFrame(), on="k")', ""]
+        return "\n".join(body)
+    reads = {("p.py", 7): ("rediskey:deep",), ("p.py", 11): ("rediskey:near",)}
+    [(left, _)] = merge_flows({"p.py": chain(30)}, reads, ["p.py"]).values()
+    assert left.origins == ("rediskey:deep",) and not left.cut
+    flows = merge_flows({"p.py": chain(400, near=True)}, reads, ["p.py"])
+    [((path, line), (left, right))] = flows.items()
+    assert left.cut and left.origins == () and not right.cut                               # 잘렸으면 받는 값이 아니고, 먼저 주운 near도 버린다
+    m = _with_flows(MergeHit(path=path, line=line, text="", left=["k"], right=["k"]), flows, {}, [])
+    assert (m.left_from, m.cut) == ([], ["left"])
+
+
+def test_c3_order는_파이썬_MRO와_같다():
+    """요청 2의 MRO는 파이썬의 C3다 — 마름모 상속에서 깊이 우선과 다르다."""
+    from src.infrastructure.deployed_code import c3_order
+
+    class O: pass
+    class A(O): pass
+    class B(O): pass
+    class C(A, B): pass
+    class D(B): pass
+    class E(C, D): pass
+    bases = {k: [b.__name__ for b in v.__bases__ if b is not object] for k, v in {"O": O, "A": A, "B": B, "C": C, "D": D, "E": E}.items()}
+    assert c3_order("E", lambda c: bases[c]) == [k.__name__ for k in E.__mro__ if k is not object]
+    assert c3_order("X", lambda c: {"X": ["Y"], "Y": ["X"]}.get(c, [])) == ["X", "Y"]             # 순환도 던지지 않는다
+
+
+def test_merge_flows는_생성자_인자_init_매개변수_설정_이름_딕셔너리_키를_데이터로_안_따라간다():
+    """요청 4: 생성자 인자는 들어오는 데이터가 아니다(프레임 라이브러리의 생성자 `pd.DataFrame(…)`만 변환 호출). `__init__`의 매개변수·설정 이름(`cfg`)도 받는 값이 아니다.
+    딕셔너리 리터럴의 키는 필드 이름 자리 — 값만 데이터다."""
+    from src.infrastructure.deployed_code import merge_flows
+
+    text = ("import json\nimport pandas as pd\nfrom pandas import DataFrame\nfrom pipe import Pipeline\n\n\n"
+            "class P:\n    def __init__(self, options, loader):\n        self.pipe = Pipeline(options, loader)\n        self.base = options\n\n"
+            "    def handle(self, records, col, cfg):\n"
+            "        src = DataFrame(records)\n"
+            "        piped = self.pipe.run()\n"
+            "        named = pd.DataFrame([{col: r} for r in self.base])\n"
+            "        conf = pd.DataFrame(cfg)\n"
+            '        a = src.merge(piped, on="k")\n'
+            '        b = src.merge(named, on="k")\n'
+            '        c = src.merge(conf, on="k")\n'
+            '        d = src.merge(Holder(records).frame(), on="k")\n')
+    flows = {line: (left.origins, right.origins) for (_, line), (left, right) in merge_flows({"p.py": text}, {}, ["p.py"]).items()}
+    assert flows[_at(text, "a = src.merge")] == (("param:handle.records",), ())             # `from pandas import DataFrame`은 변환 호출
+    assert flows[_at(text, "b = src.merge")] == (("param:handle.records",), ())
+    assert flows[_at(text, "c = src.merge")] == (("param:handle.records",), ())
+    assert flows[_at(text, "d = src.merge")] == (("param:handle.records",), ())             # 생성자에 넘긴 원천도 그 객체의 데이터가 아니다
+
+
+async def test_filter_lines의_병합식은_같은_이름_키를_만든_자리의_쪽과_잘린_쪽을_싣는다(clock):
+    """요청 5: 키 이름이 두 쪽에 같으면(`on=`) 걷기가 늘 왼쪽으로 보아 오른쪽 피연산자에서 만든 키의 상대가 자기 자신이 됐다("두 쪽이 같은 입력"). 그 자리가 길에 있는
+    피연산자를 `source_side`에 싣는다. 잘린 흐름의 쪽은 `cut`."""
+    from src.domain.envelope import ProbeResult
+    from src.infrastructure.deployed_code import DeployedCode
+    from src.knowledge import index as ix
+    from src.knowledge.flow import Name
+    from src.knowledge.schema import Deployment, Service, Topology
+    from tests.support import LM2, line_merge2_source
+
+    files = {"wk/__init__.py": "", LM2: line_merge2_source()}
+
+    class Reader:
+        async def snapshot(self, repo, commit):
+            return ProbeResult.succeeded(dict(files), source="s", clock=clock)
+
+    code = DeployedCode(Reader(), Topology(services={"processor": Service(repo="dt-proc", role="가공한다")}), Deployment(), gbm="mx", fct="gumi", clock=clock)
+    code.attach_index(await ix.build_index({"dt-proc": _repo_src(files)}, names=[Name("rediskey", "ref:master", "redis_key.master"),
+                                                                                 Name("rediskey", "cal:days", "redis_key.calendar"),
+                                                                                 Name("rediskey", "audit:rows", "redis_key.audit")],
+                                           commits={"dt-proc": "c2"}))
+    scan = await code.filter_lines("LineMerger2")
+    text = line_merge2_source()
+    out, days = sorted(scan.merges, key=lambda m: m.line)
+    assert out.line == _at(text, "out = master.merge") and days.line == _at(text, "days = kwargs")
+    assert (out.left_from, out.right_from) == (["rediskey:ref:master"], ["param:run.records"])
+    assert out.source_side == {"wg": "right", "line_name": "right", "line_key": "right"} and out.cut == []
+    assert {c: o for c, o in out.source_from.items()} == {"wg": ["param:run.records"], "line_name": ["param:run.records"], "line_key": ["param:run.records"]}
+    assert (days.left_from, days.right_from, days.source_side) == (["rediskey:cal:days"], ["param:run.records"], {"line_key": "right"})
+    na_line = _at(text, ".replace(")
+    assert out.nulls == [("right", "", "value", "", f"{LM2}:L{na_line}")]
