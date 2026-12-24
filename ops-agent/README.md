@@ -217,10 +217,11 @@ conclude`·`llm check --role lead`로 역할 하나만 쳐 볼 수 있다. `stre
 python -m src mail describe                          # 누구에게 보내게 돼 있는지
 python -m src mail send --subject "연결 테스트" --dry-run   # 나갈 요청만 확인
 python -m src mail send --subject "연결 테스트"             # 실제 발송
-python -m src mail send --subject "mx/gumi" --file output/report.md
+python -m src mail send --subject "mx/gumi" --file output/report.html
 ```
 
-**수신자는 config가 정한다** — 본문이 바꿀 수 없다. 왜 그게 중요한지는
+**수신자는 config가 정한다** — 본문이 바꿀 수 없다. 실패 사유에 "메일이 나갔을 수 있다"가 붙어 있으면
+**다시 보내기 전에 받은 편지함부터** 본다(상대에 중복 제거가 없다). 어느 실패에 붙는지는
 [8단계 문서](STEPS/step-08-mail.md).
 
 ## 운영 리포트

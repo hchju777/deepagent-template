@@ -5,6 +5,50 @@
 
 아래쪽 `(옛 글)` 절은 이 파일을 만들기 전에 측정 기록 안에 적어 두었던 측정 안내("… 측정 #N에서 볼 것")를 옮겨 모은 것이다(11-04 요청). 기록은 그 자리에도 그대로 있다.
 
+## 메일 ③ — 메일 발송 A2A 교체 회신 (12-24)
+
+[메일 발송 A2A 교체 회신 — 요청 1~10 적용 완료, 실제 사내 Agent 발송은 미확인]
+
+테스트는 `2334 passed, 1 skipped`, 실패 2개입니다. 실패 2개(`test_llm_adapters`의 스트리밍 시험)는 메일과 무관하고, 이 작업 전 커밋에서도 이 환경에서 똑같이 실패합니다. RED 스윕은 1827 사례입니다(+53). 커밋은 `52a1b28`입니다.
+
+배포할 때 같이 바꿀 것 (안 바꾸면 기동 검증에서 멈춥니다)
+- `.env`: `MAIL_AGENT_API_KEY`를 지우고 `MAIL_CLIENT_KEY`·`MAIL_PASS_KEY`·`MAIL_USER_EMAIL`을 넣습니다.
+- `app.json`의 `mail`: `api_key`를 지우고 `client_key`·`pass_key`·`user_email`을 `${...}`로 참조합니다. `api_base`는 A2A 주소로 바꿉니다.
+- 발신자 주소는 개인 주소라 리포에 적지 않고 `${MAIL_USER_EMAIL}`로 두었습니다.
+
+요청대로 한 것
+- 1~3. `client.stream("POST", …)`으로 `SendStreamingMessage`를 보냅니다. `text`는 `json.dumps`(ASCII 이스케이프), 수신자는 공백 없는 세미콜론, `contextId`·`messageId`는 매번 새 uuid입니다. `Bearer `가 이미 있으면 다시 안 붙입니다.
+- 4. `api_key` 삭제, `client_key`·`pass_key`·`user_email`(켜면 필수)·`trust_env_proxy`(기본 `true`, LLM 설정과 같음) 추가. `/net`도 메일의 `trust_env_proxy`를 말합니다.
+- 5. 마지막 상태가 `TASK_STATE_COMPLETED`일 때만 `sent`이고, 그 외는 사유를 담은 `error`입니다. 답의 글은 `response.answer`에 남습니다.
+- 6. `timeout_s`는 접속부터 마지막 조각까지의 전체 상한(기본 60초)이고 자동 재시도는 없습니다. 붙임말은 전달하신 기준 그대로 붙습니다.
+- 7·8. 평문은 escape 뒤 `<br>`, 머리글 무력화·`neutralized_lines`·`warnings`는 삭제했습니다. `_preview_head`는 body가 없어도 동작합니다.
+- 9. 가짜 에이전트와 테스트를 SSE로 바꿨고, 아홉 경우(완료, FAILED, 접수 뒤 끊김, 응답 전 끊김, 연결 실패, 401, 429, 504, 특수문자 본문)를 모두 진짜 HTTP로 봅니다.
+
+요청에 없어서 정한 것 (다르면 말씀해 주세요)
+- 접수 뒤의 JSON-RPC 오류, 200이 아닌 2xx, `TASK_STATE_CANCELED`·`INPUT_REQUIRED`·`AUTH_REQUIRED`로 끝난 것은 "나갔을 수 있다"를 붙입니다.
+- `TASK_STATE_REJECTED`와 HTTP 3xx는 안 붙입니다.
+- 완료를 본 뒤에 연결이 끊긴 것은 `sent`입니다.
+
+요청에 없지만 같이 고친 것
+- 실패 사유를 stderr에도 찍습니다. 스케줄의 실패 알림 메일은 재발송을 안내하면서 stderr 끝만 싣는데, 사유는 stdout에만 있었습니다. 그대로면 "나갔을 수 있다"를 못 본 채 재발송해 두 통이 갈 수 있었습니다.
+- 키·발신자 주소에 줄바꿈·앞뒤 공백·전각 문자가 섞이면 기동에서 거부합니다. 줄바꿈이 섞인 키로 보내 보니 HTTP 라이브러리의 오류 글에 키가 통째로 찍혔습니다.
+- `cut_body`는 유지했고, 표가 없는 본문을 글자 자리에서 자를 때 태그·엔티티 중간이면 그 앞에서 자르게 했습니다. `<b` 뒤에 붙은 안내가 태그 안으로 들어가 안 보였습니다.
+- `--dry-run`은 이스케이프된 `text`를 한글로 풀어서 보여 줍니다.
+
+확인한 것과 못 한 것
+- 가짜 에이전트에 실제 CLI로 보내고, 받은 `text`를 Node의 `eval`·`new Function`·`JSON.parse`로 읽었습니다. 따옴표·역슬래시·`${}`·U+2028이 든 본문이 셋 다 글자 그대로였습니다.
+- httpx 0.28.1과 0.29.0에서 메일 테스트가 통과합니다.
+- 실제 사내 Agent로는 보내 보지 못했습니다. 아래 순서로 확인 부탁드립니다. 수신자는 본인 주소로 먼저 두세요.
+
+```
+python -m src boot
+python -m src mail send --subject "연결 테스트" --dry-run
+python -m src mail send --subject "연결 테스트"
+python -m pytest tests/live -m live_mail -v -s     (메일 2통)
+```
+
+- 마지막 명령의 두 번째 메일에서 따옴표·역슬래시·꺾쇠·`${x}`가 글자 그대로 보이는지 봐 주세요.
+
 ## 실접속 판 #41 2-a — 걷기 시간 상한 회신 (12-02)
 
 [실접속 판 #41 2-a 회신 — R3-5z ㉜ 적용 완료, 3·4 확인 결과]

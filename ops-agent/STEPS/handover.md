@@ -15,7 +15,7 @@
 | 리포 | `hchju777/deepagent-template` |
 | 브랜치 | `claude/template-implementation-llm-gtv8nz` |
 | 작업 트리 | `ops-agent/` — **원본 `src/`·`tests/`는 건드리지 않는다**(참고용) |
-| 테스트 | `2260 passed, 1 skipped, 28 deselected` (deselected는 사내에서만 도는 live; 알람 메일 API 병합 `0e7baaa` 뒤 — `fastapi`·`uvicorn`이 requirements에 들었다) · RED 스윕 1741 사례 |
+| 테스트 | `2334 passed, 2 failed`(`test_llm_adapters`의 스트리밍 시험 — langchain-openai 1.8.10·openai 3.69.1을 깐 환경에서 실패하고 메일 ③ 전 커밋도 같다. 원인은 안 팠다), 1 skipped, 28 deselected(사내에서만 도는 live) · RED 스윕 1827 사례 |
 
 (마지막 커밋 해시는 적지 않는다 — 커밋할 때마다 썩고, 실제로 한 번 썩어 있었다.
 `git log --oneline -5`가 답한다.)
