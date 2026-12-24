@@ -1644,3 +1644,43 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   - 걷기 결과를 안 바꾸는 줄이기(kafka 클라이언트를 어댑터 동안 다시 쓰기, rest 클라이언트 다시 쓰기)는 제안으로 남긴다.
 - 답은 [reply.md](reply.md)의 실접속 판 #41 2-a.
 
+
+## 메일 발송 — 사내 Agent API를 A2A로 교체 (12-24, 사람) → 메일 ③
+
+- 요청: 메일 발송을 A2A 1.0 API로 바꾼다. 대상은 `mail_agent`·`mail_fakes`·`schema_mail`·`domain/mail`·`__main__`·`routes_diag`.
+  1. `POST {api_base}/{agent_id}`, JSON-RPC 2.0 `SendStreamingMessage`, 응답은 SSE(`data:` 줄). `params.message = {contextId, messageId, role: "ROLE_USER", parts: [{text}]}`.
+  2. `text = json.dumps({to: "a;b", subject, body})`. 수신자는 공백 없는 세미콜론(쉼표는 완료 응답만 오고 아무도 못 받는다). 상대가 JS로 평가하므로 문자열 조립 금지.
+  3. 헤더: `x-generative-ai-client` = client_key, `x-openapi-token` = `"Bearer " + pass_key`(이미 있으면 그대로), `x-generative-ai-user-email` = user_email,
+     `A2A-Version: 1.0`. LLM 설정과 키 자리가 반대다.
+  4. `MailConfig`: `api_key` 삭제, `client_key`·`pass_key`·`user_email`(켜면 필수)·`trust_env_proxy` 추가. env는 `MAIL_CLIENT_KEY`·`MAIL_PASS_KEY`. `/net` 진단에도
+     `trust_env_proxy`를 전달.
+  5. 상태는 `result.task.status.state` → `result.statusUpdate.status.state`, 답은 `result.artifactUpdate.artifact.parts`. 마지막이 `TASK_STATE_COMPLETED`일 때만 `sent`,
+     그 외는 전부 사유를 담아 `error`.
+  6. `timeout_s`는 전체 상한(기본 60초 그대로 — 첫 응답이 15초 걸린 적이 있다). 자동 재시도 없음.
+     - `error`에 "메일이 나갔을 수 있다. 받은 편지함 확인"을 붙인다: 요청을 보낸 뒤 시간 초과·끊김(응답 전 포함), HTTP 5xx, 최종 상태 없이 끝남.
+     - 안 붙인다: 연결 실패, HTTP 4xx, `TASK_STATE_FAILED`, 접수 전 JSON-RPC error.
+  7. 본문은 HTML. `<`로 시작하지 않으면 escape 뒤 줄바꿈을 `<br>`로. `cut_body`(30만 자) 유지.
+  8. 머리글 무력화·`neutralized_lines`·`warnings` 삭제. `_preview_head`는 새 모양에 맞추되 body가 없어도 동작.
+  9. 가짜 에이전트·테스트를 SSE로: 완료, FAILED, 접수 뒤 끊김, 응답 전 끊김, 연결 실패, 401, 429, 504, 특수문자 본문.
+  10. 메일 요청은 `client.stream(`으로 — `client.send(`는 발송 호출 위치를 보는 테스트(`test_publish.py`)에 걸린다.
+- 사내에서 확인된 것(질문 답):
+  - 스트림 순서: `task`(SUBMITTED) → `statusUpdate`(WORKING) → `artifactUpdate`(성공 시) → `statusUpdate`(COMPLETED/FAILED). 끝까지 읽은 요청은 모두 최종 상태로
+    끝났지만 보장하는 문서는 없다.
+  - `contextId`는 필수가 아니지만 요청마다 새 uuid로 넣는다. `messageId`도 매번 새 uuid.
+  - 보낸 사람은 agent를 만든 사람으로 표시된다. `user_email`에는 그 사람의 주소를 넣는다 — 개인 주소라 리포에 안 적고 `${MAIL_USER_EMAIL}`로 참조한다.
+  - 응답을 하나도 못 받고 끊긴 메일도 실제로 도착했다. 같은 `messageId`로 다시 보내면 두 통이 간다(중복 제거 없음).
+  - `Accept` 헤더는 필요 없다. 본문은 약 15만 자까지, 수신자는 2명까지 확인했고 상한은 모른다.
+  - 429는 분 단위로 보이나 횟수는 모른다. 응답의 `nextAccessTime`(UTC)을 `error`에 담고 다시 시도하지 않는다.
+- **코드 확인**(12-24):
+  - 이름 대조: A2A 1.0 명세 원문(`docs/specification.md`)과 요청의 메서드·필드·상태·헤더 철자가 같다. LLM 설정은 `pass_key` → client 헤더, `client_key` → token 헤더라
+    메일과 반대인 것도 맞다(`schema_llm.py`의 `gateway_headers`).
+  - 지금 성공 판정은 HTTP 200뿐이고, httpx 타임아웃은 읽기 한 번마다라 전체 상한이 아니다.
+  - 대상 목록 밖에서 옛 모양에 기대는 곳: `config/app.json`·`.env.example`·`tools/local_case.py`(env 이름), `tests/infrastructure/conftest.py`(가짜 에이전트)와 메일 설정·
+    미리보기를 쓰는 테스트들, `step-07`·`step-08`·`step-09f` 문서. `StrictModel`이라 `api_key`가 남은 app.json은 기동에서 거부된다.
+  - `cut_body`의 글자 자리 자르기는 본문이 이제 늘 HTML이라 태그·엔티티 중간에서 잘릴 수 있다 — `<b` 뒤에 안내가 붙으면 안내가 태그 안으로 들어가 안 보인다.
+- 방향: **메일 ③**
+  - "보냈는가"의 기준은 요청 본문을 소켓에 쓰기 시작했는가다 — DNS·TCP·TLS·프록시 접속에서 끝나면 안 나간 것이 확실하다.
+  - 판정은 스트림이 끝난 까닭과 따로, 마지막에 본 상태로 한다: 완료를 본 뒤의 끊김은 `sent`, FAILED를 본 뒤의 끊김은 붙임말 없는 `error`.
+  - 요청이 안 정한 것: HTTP 3xx는 안 붙이고 200이 아닌 2xx는 붙인다. `TASK_STATE_REJECTED`(하지 않기로 했다)는 FAILED처럼 안 붙이고, `CANCELED`·`INPUT_REQUIRED`·
+    `AUTH_REQUIRED`·모르는 상태로 끝나면 붙인다.
+  - 답은 [reply.md](reply.md)의 메일 A2A 교체.
