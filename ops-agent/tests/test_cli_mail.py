@@ -8,7 +8,7 @@ import pytest
 
 from src.__main__ import main
 
-ENV = {"MAIL_AGENT_API_KEY": "k"}
+ENV = {"MAIL_CLIENT_KEY": "c", "MAIL_PASS_KEY": "p"}
 
 
 @pytest.fixture
@@ -19,7 +19,8 @@ def mail_config(tmp_path):
         "timezone": "Asia/Seoul",
         "mail": {"enabled": True, "recipients": ["all-1@example.com", "all-2@example.com"],
                  "api_base": "https://agent.example.net/api/v1/run", "agent_id": "a1",
-                 "api_key": "${MAIL_AGENT_API_KEY}"}}), encoding="utf-8")
+                 "client_key": "${MAIL_CLIENT_KEY}", "pass_key": "${MAIL_PASS_KEY}",
+                 "user_email": "sender@example.com"}}), encoding="utf-8")
     (root / "registry.json").write_text('{"sites": []}', encoding="utf-8")
     return root
 
@@ -30,13 +31,17 @@ def run(config_root, *argv, monkeypatch):
     return main(["--config-root", str(config_root), "--env-file", "/dev/null", "mail", "send", *argv])
 
 
+def _mail(preview: dict) -> dict:
+    return json.loads(preview["body"]["params"]["message"]["parts"][0]["text"])
+
+
 def test_to를_주면_그_주소들만(mail_config, monkeypatch, capsys):
     code = run(mail_config, "--dry-run", "--to", "me@example.com", "--to=you@example.com",
                monkeypatch=monkeypatch)
     assert code == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["recipients"] == ["me@example.com", "you@example.com"]
-    assert preview["body"]["input_value"].startswith("to_email : me@example.com, you@example.com\n")
+    assert _mail(preview)["to"] == "me@example.com;you@example.com"
 
 
 def test_to가_없으면_config_수신자(mail_config, monkeypatch, capsys):
@@ -80,7 +85,7 @@ def test_실제_발송도_to로_바뀐_설정으로_간다(mail_config, monkeypa
 # ── 확인용 본문 — 실제로 받는 쪽을 적는다 ─────────────────────────────────
 
 def _body(capsys) -> str:
-    return json.loads(capsys.readouterr().out)["body"]["input_value"].split("body : \n", 1)[1]
+    return _mail(json.loads(capsys.readouterr().out))["body"]
 
 
 def test_to로_보내면_본문이_덮어쓴_주소를_말한다(mail_config, monkeypatch, capsys):
@@ -129,3 +134,53 @@ def test_파일과_to를_같이_주면_그_파일을_그_한_사람에게만(mai
     assert run(mail_config, "--to=me@example.com", "--subject=[테스트] 일일 알람 리포트 2026-10-29(목)",
                f"--file={html}", monkeypatch=monkeypatch) == 0
     assert sent == [(["me@example.com"], "[운영리포트] [테스트] 일일 알람 리포트 2026-10-29(목)", "<html>그날 리포트</html>")]
+
+
+# ── 미리보기 — 사람이 읽는 글로 ───────────────────────────────────────────
+
+def test_dry_run은_제목과_본문을_한글로_보여준다(mail_config, monkeypatch, capsys):
+    """나가는 text는 `\\uXXXX`로 이스케이프돼 있다 — 그대로 찍으면 보내기 전에 눈으로 확인할 수 없다."""
+    assert run(mail_config, "--dry-run", "--subject", "연결 테스트", "--body", "직접 쓴 본문", monkeypatch=monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "[운영리포트] 연결 테스트" in out and "직접 쓴 본문" in out
+
+
+def test_미리보기_머리는_본문만_길이로_바꾼다():
+    from src.__main__ import _preview_head
+    from src.config.schema_mail import MailConfig
+    from src.infrastructure.mail_agent import preview_of
+
+    preview = preview_of(MailConfig(recipients=["me@example.com"], api_base="https://agent.example.net/a2a", agent_id="a1"),
+                         "제목", "<p>" + "가" * 5000 + "</p>")
+    shown = _preview_head(preview)
+    assert _mail(shown) == {"to": "me@example.com", "subject": "제목", "body": "…(본문 5,007자는 파일에서 본다)"}
+    assert "제목" in shown["body"]["params"]["message"]["parts"][0]["text"]
+    assert (shown["url"], shown["headers"], shown["recipients"]) == (preview["url"], preview["headers"], preview["recipients"])
+    assert len(_mail(preview)["body"]) == 5007, "받은 미리보기를 고쳤다"
+
+
+@pytest.mark.parametrize("preview", [
+    {"recipients": []}, {"body": None}, {"body": {}}, {"body": {"params": {"message": {"parts": []}}}},
+    {"body": {"params": {"message": {"parts": [{"text": "JSON이 아니다"}]}}}},
+    {"body": {"params": {"message": {"parts": [{"text": "[1]"}]}}}}])
+def test_미리보기_머리는_본문이_없거나_모양이_달라도_안_죽는다(preview):
+    from src.__main__ import _preview_head
+    assert _preview_head(preview) == preview
+
+
+def test_나갔을_수_있는_실패는_결과와_stderr와_종료_코드로_드러난다(mail_config, monkeypatch, capsys):
+    from src.domain.mail import MailResult
+    from src.infrastructure import mail_factory
+
+    class Sender:
+        def full_subject(self, key):
+            return key
+
+        async def send(self, subject, body):
+            return MailResult(status="error", sent_at="2026-10-30T09:00:00+09:00", recipients=["me@example.com"],
+                              subject=subject, error="끊김 — 메일이 나갔을 수 있다. 받은 편지함 확인")
+    monkeypatch.setattr(mail_factory, "build_mail", lambda cfg, *, clock, warn=None: Sender())
+    assert run(mail_config, monkeypatch=monkeypatch) == 1
+    captured = capsys.readouterr()
+    assert "나갔을 수 있다" in json.loads(captured.out)["error"]
+    assert "나갔을 수 있다" in captured.err.rstrip().splitlines()[-1]          # 스케줄러가 알림의 실패 이유로 읽는 줄

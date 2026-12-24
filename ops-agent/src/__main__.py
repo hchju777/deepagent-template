@@ -707,28 +707,24 @@ def cmd_mail_send(args, env) -> int:
     subject = sender.full_subject(args.subject)
 
     if args.dry_run:
-        # 보내기 **전에** 눈으로 확인할 수 있어야 한다 — 수신자가 맞는지,
-        # 본문의 어느 줄이 무력화됐는지.
+        # 보내기 **전에** 눈으로 확인할 수 있어야 한다 — 수신자·제목이 맞는지.
         if not app.mail.enabled:
             print("  mail.enabled=false — 실제 발송은 건너뛴다. 아래는 켰을 때 나갈 요청이다.\n")
-        _out(sender.preview(subject, body))
+        _out(_preview_shown(sender.preview(subject, body)))
         return 0
 
     result = _run(sender.send(subject, body))
     _out(json.loads(result.model_dump_json()))
-    for warning in result.warnings:
-        # 성공 판정이 HTTP 200뿐이므로, Agent가 낸 경고가 유일한 추가 신호다.
-        print(f"\n  ⚠  Agent 경고 — {warning}", file=sys.stderr)
-    if result.neutralized_lines:
-        print(f"\n  ⚠  본문에서 필드 머리글처럼 보이는 줄 "
-              f"{result.neutralized_lines}개를 인용 표시(| )로 무력화했다", file=sys.stderr)
-    return 1 if result.status == "error" else 0
+    if result.status != "error":
+        return 0
+    print(f"  ❌ 메일 실패 — {result.error}", file=sys.stderr)
+    return 1
 
 
 def _mail_to(cfg, to: list[str] | None):
     """`--to`가 있으면 그 주소들**만** — config 수신자에 더하지 않는다. 더하면 "시험 삼아 나한테만"이 전원에게 간다.
 
-    config와 **같은 검증**을 다시 탄다(`MailConfig`) — 줄바꿈이 든 주소는 그 자체가 주입 통로다(`schema_mail`).
+    config와 **같은 검증**을 다시 탄다(`MailConfig`) — 구분자가 든 주소는 적은 것과 다른 수신자가 된다(`schema_mail`).
     """
     if not to:
         return cfg
@@ -2688,6 +2684,23 @@ def _install_signal_handlers(stop: asyncio.Event) -> None:
             pass
 
 
+def _preview_shown(preview: dict, edit=lambda mail: mail) -> dict:
+    """미리보기의 text를 사람이 읽을 글로. 나가는 text는 `\\uXXXX`로 이스케이프된 JSON이라 그대로 찍으면 한글 제목을 못 읽는다.
+
+    모양이 다르면(본문이 없는 미리보기) 온 그대로 돌려준다.
+    """
+    try:
+        body = preview["body"]
+        message = body["params"]["message"]
+        mail = json.loads(message["parts"][0]["text"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return preview
+    if not isinstance(mail, dict):
+        return preview
+    text = json.dumps(edit(mail), ensure_ascii=False)
+    return {**preview, "body": {**body, "params": {**body["params"], "message": {**message, "parts": [{"text": text}]}}}}
+
+
 def _preview_head(preview: dict) -> dict:
     """dry-run 미리보기에서 **본문을 잘라낸다.**
 
@@ -2695,15 +2708,7 @@ def _preview_head(preview: dict) -> dict:
     제목이 화면 위로 밀려 올라간다. 본문은 같은 실행이 이미 파일로 써 뒀으므로
     그것을 열어 보면 된다 — 여기서 봐야 하는 것은 **어디로 나가는가**다.
     """
-    marker = "\nbody : \n"
-    body = dict(preview.get("body") or {})
-    value = str(body.get("input_value", ""))
-    cut = value.find(marker)
-    if cut >= 0:
-        body["input_value"] = (
-            value[:cut + len(marker)]
-            + f"…(본문 {len(value) - cut - len(marker):,}자는 파일에서 본다)")
-    return {**preview, "body": body}
+    return _preview_shown(preview, lambda mail: {**mail, "body": f"…(본문 {len(str(mail.get('body', ''))):,}자는 파일에서 본다)"})
 
 
 def cmd_report_run(args, env) -> int:
@@ -2772,13 +2777,6 @@ def cmd_report_run(args, env) -> int:
     if published.preview is not None:
         print()
         _out(_preview_head(published.preview))
-    if published.mail is not None:
-        for warning in published.mail.warnings:
-            print(f"\n  ⚠  Agent 경고 — {warning}", file=sys.stderr)
-        if published.mail.neutralized_lines:
-            print(f"\n  ⚠  본문에서 필드 머리글처럼 보이는 줄 "
-                  f"{published.mail.neutralized_lines}개를 인용 표시(| )로 "
-                  f"무력화했다", file=sys.stderr)
     for comment in comments:
         if comment.failed:
             print(f"  ⚠  코멘트 {comment.gbm}: {comment.status} — {comment.reason}",
@@ -2805,6 +2803,9 @@ def cmd_report_run(args, env) -> int:
     # 종료 코드는 스케줄러가 **조용한 실패**를 알아챌 유일한 신호다(표는 `src/report/exit_codes.py`). 파일·발송 실패는
     # 리포트가 안 나간 것이라 실패. 못 읽은 법인은 리포트는 나갔고 그 법인이 빠진 것이 본문에 보이므로 경고 — 28개 중
     # 하나는 거의 매일 안 붙어서, 실패로 세면 매일 실패가 된다(11-01 사내 실측). 코멘트 실패는 경고 표시까지만.
+    if published.mail is not None and published.mail.status == "error":
+        # stdout에도 있지만 스케줄의 실패 알림은 stderr **끝**만 싣는다 — 나갔을 수 있다는 말이 거기 없으면 두 통을 보내게 된다.
+        print(f"  ❌ 메일 실패 — {published.mail.error}", file=sys.stderr)
     if published.failed:
         return exit_codes.FAILED
     return exit_codes.WARNING if facts.unavailable else exit_codes.OK

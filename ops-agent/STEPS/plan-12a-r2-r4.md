@@ -841,7 +841,7 @@ R3-1 ④ B는 관측되면 그때(10-13 원칙).
 | R3-5z ㉛ ✅ | 프록시 예비 접속 6 — Kafka 원 메타데이터 | TCP 시험 통과 주소마다 메타데이터 요청(요청 타임아웃·바깥 상한 3초, 주소들 동시에); 하나도 못 답하면 고정 → 프록시; 오류 글에 주소별 멈춘 단계 | `kafka_inspector` |
 | 메일 ② ✅ | 제목 날짜 = 발송일 | (사람 요청 12-02) `subject_for_day`가 기준일 다음 평일(시나리오 `exclude_weekdays`)을 제목에; 파일 이름·장부 키는 기준일 그대로; `next_business_day` | `report/window`·`report/publish` |
 | R3-5z ㉜ ✅ | 걷기 시간 상한은 안전장치로 | (실접속 판 #41 2-a, 12-02) `MAX_SECONDS` 30 → 120(읽기 15 × 8초); 걷기는 깊이·읽기 수(4·15)로만 멈춘다; 멈춤 글 꼴 그대로; 읽기 한 건의 비용(접속·왕복)과 단독 `case walk`와의 차이를 재서 답 | `walk` |
-| 메일 ③ | 발송 API를 A2A로 | (사람 요청 12-24) `SendStreamingMessage`(SSE); 수신자·제목·본문은 `json.dumps` 한 덩어리, 수신자는 세미콜론; `client_key`·`pass_key`·`user_email`·`trust_env_proxy`; 마지막 상태가 COMPLETED일 때만 `sent`; `timeout_s`는 전체 상한; 요청을 보낸 뒤의 실패에만 "나갔을 수 있다"; 머리글 무력화·`neutralized_lines`·`warnings` 삭제 | `mail_agent`·`mail_fakes`·`schema_mail`·`domain/mail`·`__main__`·`routes_diag` |
+| 메일 ③ ✅ | 발송 API를 A2A로 | (사람 요청 12-24) `SendStreamingMessage`(SSE); 수신자·제목·본문은 `json.dumps` 한 덩어리, 수신자는 세미콜론; `client_key`·`pass_key`·`user_email`·`trust_env_proxy`; 마지막 상태가 COMPLETED일 때만 `sent`; `timeout_s`는 전체 상한; 요청을 보낸 뒤의 실패에만 "나갔을 수 있다"; 머리글 무력화·`neutralized_lines`·`warnings` 삭제 | `mail_agent`·`mail_fakes`·`schema_mail`·`domain/mail`·`__main__`·`routes_diag` |
 
 
 

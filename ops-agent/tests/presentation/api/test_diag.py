@@ -19,7 +19,7 @@ from src.presentation.api.diag_net import (connect_steps, host_port, parse_exten
                                            probe_once, trace)
 from src.presentation.api.diag_sites import seen_ip
 
-from tests.presentation.api.conftest import ENV, make_app
+from tests.presentation.api.conftest import APP_JSON, ENV, make_app, write_config
 
 SECRETS = [v for k, v in ENV.items() if "SECRET" in v.upper() or k.endswith(("KEY", "PASSWORD"))]
 
@@ -64,15 +64,15 @@ def test_config가_참조하는_이름을_파일별로_모은다(cli_root):
 
 async def test_env는_참조된_이름만_있음_없음_모양으로(cli_root):
     env = {**ENV, "UNRELATED_SECRET": "zzz"}
-    del env["MAIL_AGENT_API_KEY"]
+    del env["MAIL_PASS_KEY"]
     body = (await call(make_app(cli_root, env=env), "GET", f"{DIAG}/env")).json()
     rows = {row["name"]: row for row in body["vars"]}
     assert set(rows) == {"LLM_BASE_URL", "LLM_PASS_KEY", "LLM_CLIENT_KEY", "MAIL_AGENT_ID",
-                         "MAIL_AGENT_API_KEY", "REDIS_PASSWORD"}
+                         "MAIL_CLIENT_KEY", "MAIL_PASS_KEY", "MAIL_USER_EMAIL", "REDIS_PASSWORD"}
     assert rows["LLM_BASE_URL"]["shape"] == "https://***@gw.example.com/v1"
     assert rows["LLM_PASS_KEY"] == {"name": "LLM_PASS_KEY", "set": True, "shape": "13자", "where": ["app.json"]}
-    assert rows["MAIL_AGENT_API_KEY"]["set"] is False and rows["MAIL_AGENT_API_KEY"]["shape"] is None
-    assert body["missing"] == ["MAIL_AGENT_API_KEY"]
+    assert rows["MAIL_PASS_KEY"]["set"] is False and rows["MAIL_PASS_KEY"]["shape"] is None
+    assert body["missing"] == ["MAIL_PASS_KEY"]
     text = json.dumps(body, ensure_ascii=False)
     assert_no_secret(text)
     assert "zzz" not in text and "UNRELATED_SECRET" not in text
@@ -174,6 +174,19 @@ async def test_net은_메일_에이전트와_LLM_게이트웨이를_가린_URL�
     assert body["targets"][1]["trust_env_proxy"] is True
     assert seen == ["https://agent.example.net/api/v1/run", "https://gw-user:gw-secret@gw.example.com/v1"]
     assert_no_secret(json.dumps(body, ensure_ascii=False))
+
+
+async def test_net은_메일의_프록시_방침도_말한다(cli_root, monkeypatch):
+    """단계는 직접 연결로 잰다 — 실제 발송이 프록시로 가는지는 이 칸이 말한다."""
+    async def fake_steps(url, *, verify, timeout):
+        return []
+    monkeypatch.setattr("src.presentation.api.routes_diag.connect_steps", fake_steps)
+    shown = {}
+    for policy in (True, False):
+        write_config(cli_root, app={**APP_JSON, "mail": {**APP_JSON["mail"], "trust_env_proxy": policy}})
+        body = (await call(make_app(cli_root), "POST", f"{DIAG}/net")).json()
+        shown[policy] = {t["name"]: t["trust_env_proxy"] for t in body["targets"]}
+    assert shown == {True: {"mail": True, "llm": True}, False: {"mail": False, "llm": True}}
 
 
 async def test_config가_안_읽히면_net은_던지지_않고_오류를_말한다(cli_root):

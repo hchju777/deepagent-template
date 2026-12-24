@@ -91,14 +91,12 @@ def diag_router(ctx: ApiContext) -> APIRouter:
             return {"error": str(exc)}
         targets = []
         if app.mail.api_base:
-            targets.append(("mail", app.mail.api_base, app.mail.tls, None))
+            targets.append(("mail", app.mail.api_base, app.mail.tls, app.mail.trust_env_proxy))
         for name, cfg in _llm_targets(app):
             targets.append((name, cfg.base_url, cfg.tls, cfg.trust_env_proxy))
         rows = []
         for name, url, tls, trust_env in targets:
-            row = {"name": name, "url": mask_url(url)}
-            if trust_env is not None:
-                row["trust_env_proxy"] = trust_env
+            row = {"name": name, "url": mask_url(url), "trust_env_proxy": trust_env}
             try:
                 verify = verify_arg(tls)
             except Exception as exc:                               # noqa: BLE001

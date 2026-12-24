@@ -8,7 +8,7 @@
 
 ## 왜 send가 subject와 body를 따로 받는가
 
-사내 Agent API는 둘을 한 텍스트 필드에 합쳐 보내지만, **그 합치는 일은 어댑터의
+사내 Agent API는 수신자·제목·본문을 JSON 문자열 하나로 받지만, **그 직렬화는 어댑터의
 몫**이다. 포트가 이미 합쳐진 문자열을 받으면 호출부마다 다른 형식으로 합치게 되고,
 그러면 "본문이 수신자를 바꿀 수 없다"를 한 곳에서 보장할 수 없다.
 """
@@ -28,15 +28,10 @@ class MailResult(StrictModel):
     sent_at: datetime
     recipients: list[str]        # **실제로** 보낸 대상 (config에서 온 것)
     subject: str
+    # 안 나간 것이 확실한 실패와 **나갔는지 모르는** 실패가 글로 갈린다 — 다시 보내기 전에 받은 편지함을 볼지가 여기 달렸다.
     error: str | None = None
-    # 본문에서 필드 머리글처럼 보여 무력화한 줄 수. 0이 아니면 사람이 봐야 한다.
-    neutralized_lines: int = 0
-    # Agent가 돌려준 응답. 성공 판정 규약을 모르므로 **그대로 남긴다** —
-    # 200인데 내부적으로 실패했을 가능성을 우리가 삼키지 않기 위해서다.
+    # Agent가 한 답. 완료 응답이 도착을 보장하지 않으므로 남긴다 — 못 받았다는 말이 나오면 여기서부터 찾는다.
     response: Any = None
-    # Agent가 응답에 실은 경고. 지금 우리의 성공 판정은 HTTP 200뿐이라
-    # **이것이 유일한 추가 신호**다 — 200인데 문제가 있었던 경우를 여기서 본다.
-    warnings: list[str] = []
     reason: str | None = None    # skipped일 때 왜 건너뛰었는가
 
     @model_validator(mode="after")

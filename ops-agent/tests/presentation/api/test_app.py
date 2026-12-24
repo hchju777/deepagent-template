@@ -15,7 +15,7 @@ import pytest
 from src.presentation.api.jobs import REPO_ROOT
 
 DUMMY_ENV = {"LLM_BASE_URL": "https://gw.example.com/v1", "LLM_PASS_KEY": "p", "LLM_CLIENT_KEY": "c",
-             "MAIL_AGENT_ID": "a", "MAIL_AGENT_API_KEY": "k",
+             "MAIL_AGENT_ID": "a", "MAIL_CLIENT_KEY": "mc", "MAIL_PASS_KEY": "mp", "MAIL_USER_EMAIL": "sender@example.com",
              "BUILD_COMMIT": "deadbee", "BUILD_TIME": "2026-10-30T08:00:00+09:00"}
 
 

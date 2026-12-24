@@ -312,7 +312,8 @@ def test_report_run_dry_run은_나갈_요청을_보여준다(seeded_config, tmp_
     app = json.loads((echo_config / "app.json").read_text(encoding="utf-8"))
     app["mail"] = {"enabled": True, "recipients": ["ops@example.com"],
                    "api_base": "https://agent.example.net/api",
-                   "agent_id": "a1", "api_key": "hunter2-secret"}
+                   "agent_id": "a1", "client_key": "hunter1-secret", "pass_key": "hunter2-secret",
+                   "user_email": "sender@example.com"}
     (echo_config / "app.json").write_text(json.dumps(app), encoding="utf-8")
 
     out_dir = tmp_path / "out"
@@ -324,7 +325,8 @@ def test_report_run_dry_run은_나갈_요청을_보여준다(seeded_config, tmp_
     assert code == 0, captured.err
     assert "보내지 않았다(dry-run)" in captured.out
     assert "ops@example.com" in captured.out
-    assert "hunter2-secret" not in captured.out, "미리보기에 키가 찍혔다"
+    assert "-secret" not in captured.out, "미리보기에 키가 찍혔다"
+    assert "일일 알람 리포트" in captured.out.split("보내지 않았다(dry-run)")[1], "나갈 요청의 제목을 사람이 못 읽는다"
     # 나갈 **요청**을 보여준다 — 어느 Agent로 가는지가 여기서 드러난다.
     assert "agent.example.net/api/a1" in captured.out
     # 본문(HTML 수만 자)까지 쏟으면 정작 봐야 할 수신자가 화면 밖으로 밀린다.

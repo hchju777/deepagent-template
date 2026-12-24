@@ -893,7 +893,8 @@ def main() -> int:
     TZ = json.loads((cfg / "app.json").read_text(encoding="utf-8"))["timezone"]
     _write(root, "seeds.json", _seeds(now, args.variant))
     _write(root, ".env", "\n".join(f"{k}=local-dummy" for k in (
-        "MONGO_PASSWORD", "REDIS_PASSWORD", "MAIL_AGENT_ID", "MAIL_AGENT_API_KEY")))
+        "MONGO_PASSWORD", "REDIS_PASSWORD", "MAIL_AGENT_ID", "MAIL_CLIENT_KEY", "MAIL_PASS_KEY",
+        "MAIL_USER_EMAIL")))
 
     from src.domain.cases import CaseRecord
     from src.infrastructure.case_store_file import FileCaseRepository

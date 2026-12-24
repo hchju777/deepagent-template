@@ -28,6 +28,18 @@ def next_access_wait(body: Any, *, now: datetime) -> float | None:
     return max(0.0, round((when - now).total_seconds(), 3))
 
 
+def next_access_text(body: Any) -> str | None:
+    """사람이 읽을 `nextAccessTime` — UTC로(시간대가 없으면 UTC로 읽는다). 모르는 모양이면 온 그대로, 없으면 None."""
+    raw = _find(body, _KEY)
+    if raw is None:
+        return None
+    when = _parse_when(raw, tz=timezone.utc)
+    try:
+        return f"{when.astimezone(timezone.utc):%Y-%m-%d %H:%M:%S} UTC" if when else str(raw)
+    except OverflowError:                                          # `0001-01-01T00:00:00+09:00` — 빈 날짜
+        return str(raw)
+
+
 def quota_wait(body: Any, headers: Any, *, now: datetime, cap: float) -> tuple[float, str]:
     """429 뒤 기다릴 초와 그 **근거** — `nextAccessTime` → `Retry-After` → 기본 60초, 전부 `cap` 안에서.
 

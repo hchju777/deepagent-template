@@ -158,7 +158,7 @@ async def test_비밀이_비면_ready가_503이고_이름을_말한다(cli_root)
     assert response.status_code == 503
     checks = {c["name"]: c for c in response.json()["checks"]}
     assert not checks["secrets"]["ok"]
-    for name in ("LLM_PASS_KEY", "LLM_CLIENT_KEY", "MAIL_AGENT_API_KEY"):
+    for name in ("LLM_PASS_KEY", "LLM_CLIENT_KEY", "MAIL_CLIENT_KEY", "MAIL_PASS_KEY", "MAIL_USER_EMAIL"):
         assert name in checks["secrets"]["detail"]
     assert not checks["config"]["ok"]
     assert checks["scheduler"]["ok"]          # 시나리오는 env 없이 읽힌다 — 스케줄러는 떠 있다

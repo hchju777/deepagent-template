@@ -34,9 +34,11 @@
       "ops-mx-gumi@example.com",
       "line-lead@example.com"
     ],
-    "api_base": "https://agent.example.net/api/v1/run",
+    "api_base": "https://agent.example.net/a2a",
     "agent_id": "${MAIL_AGENT_ID}",
-    "api_key": "${MAIL_AGENT_API_KEY}",
+    "client_key": "${MAIL_CLIENT_KEY}",
+    "pass_key": "${MAIL_PASS_KEY}",
+    "user_email": "${MAIL_USER_EMAIL}",
     "subject_prefix": "[운영리포트]",
     "tls": {
       "use_system_store": true

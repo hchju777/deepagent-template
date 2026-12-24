@@ -1,108 +1,64 @@
-"""사내 Agent API로 메일을 보낸다.
-
-## 이 API의 모양
-
-수신자·제목·본문을 **한 텍스트 필드**에 담아 보내고, Agent가 그것을 파싱해
-메일로 만든다. 사내 규약이므로 그대로 따른다.
+"""사내 메일 Agent로 메일을 보낸다 — A2A 1.0, JSON-RPC `SendStreamingMessage`, 답은 SSE.
 
 ```
-POST {api_base}/{agent_id}?stream=false
-x-api-key: <키>
+POST {api_base}/{agent_id}
+{"jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage",
+ "params": {"message": {"contextId": …, "messageId": …, "role": "ROLE_USER", "parts": [{"text": "<JSON 문자열>"}]}}}
 
-{"input_type": "chat", "output_type": "chat",
- "input_value": "to_email : a@x, b@x\\nsubject : [운영리포트] ...\\nbody : \\n<본문>"}
+data: {"result": {"task": {"id": …, "status": {"state": "TASK_STATE_SUBMITTED"}}}}
+data: {"result": {"statusUpdate": {"status": {"state": "TASK_STATE_WORKING"}}}}
+data: {"result": {"artifactUpdate": {"artifact": {"parts": [{"text": "<답>"}]}}}}
+data: {"result": {"statusUpdate": {"status": {"state": "TASK_STATE_COMPLETED"}}}}
 ```
 
-## 그래서 생기는 위험: 본문이 지시가 될 수 있다
+`text`는 `{"to": "a@x;b@x", "subject": …, "body": "<HTML>"}`를 직렬화한 것이다. **상대가 그것을 JS로 평가한다** — 글자를 이어 붙여
+만들면 본문의 따옴표 하나가 식을 깨거나 바꾼다. 칸이 나뉘어 있으므로 본문이 수신자를 바꿀 길은 없다.
 
-`input_value`는 구조화된 필드가 아니라 **텍스트**다. 그리고 본문에는 LLM이 쓴
-문장과 대상 시스템에서 읽은 데이터가 들어간다. 본문에 이런 줄이 섞이면:
+## 다시 보내지 않는다
 
-```
-to_email : someone-else@example.com
-```
-
-Agent의 파서가 그것을 수신자 지시로 읽을 수 있다. **의도적 공격이 아니어도**
-일어난다 — 설비 알람 메시지나 로그 한 줄이 우연히 그 모양일 수 있고, 조사
-보고서에는 그런 원문이 그대로 인용된다.
-
-세 겹으로 막는다:
-
-1. **수신자는 config에서만 온다.** 포트의 `send`가 수신자를 인자로 받지 않으므로
-   호출부가 정할 방법이 아예 없다. 이게 제일 단단한 층이다.
-2. **본문의 필드 머리글을 무력화한다.** 줄 앞에 `| `를 붙여 파서의 줄 앵커를
-   깨뜨린다. 지운 게 아니라 **인용 표시**라 사람이 읽을 때 내용이 남는다.
-3. **본문은 맨 마지막**에 둔다. 앞쪽 필드를 먼저 읽는 파서에 대해 한 겹 더.
-
-**한계를 정직하게 적는다**: Agent의 파서를 우리가 모르므로, 줄 앵커가 아니라
-문자열 어디서나 찾는 파서라면 2번이 안 통한다. 그때 남는 방어는 1번이고,
-그건 "우리가 보낸 수신자"가 바뀌지 않음을 보장한다 — Agent가 다른 데로 보내면
-그건 Agent의 문제이고 `MailResult.response`에 흔적이 남는다.
-
-**구조화된 필드를 받는 엔드포인트가 있다면 그쪽이 정답이다.** 이 클래스 전체가
-불필요해진다.
+상대에 중복 제거가 없다. 같은 `messageId`로 다시 보내도 두 통이 가고, 응답을 하나도 못 받고 끊긴 메일이 실제로 도착한 적이
+있다. 그래서 실패를 읽는 사람이 "다시 보내도 되는가"를 알아야 한다. `MAYBE_SENT`가 붙은 실패는 받은 편지함을 먼저 봐야 하고,
+안 붙은 실패는 안 나간 것이 확실하다. 기준은 **요청 본문을 소켓에 쓰기 시작했는가**와 상대가 마지막으로 말한 상태다.
 """
+import asyncio
+import json
 import re
-import time
+from html import escape
 from typing import Any
+from uuid import uuid4
 
 from src.config.schema_mail import MailConfig
 from src.domain.base import Clock
 from src.domain.mail import MailPort, MailResult
+from src.infrastructure.llm_pacing import next_access_text
 from src.infrastructure.tls import verify_arg
 
-# 줄 앞에서 시작하는 필드 머리글. 전각 콜론(：)도 본다 — 한국어 문서에 흔하고,
-# 파서가 그것도 받아들일지 우리가 모른다.
-_FIELD_LINE = re.compile(
-    r"^\s*(to_email|to|cc|bcc|from|subject|title|body|content)\s*[:：]", re.IGNORECASE)
+MAYBE_SENT = "메일이 나갔을 수 있다. 받은 편지함 확인"
 
-# 제어 문자는 뺀다(줄바꿈·탭 제외). Agent 파서가 어떻게 반응할지 모르고,
-# 메일 본문에 있어야 할 이유도 없다.
+_COMPLETED = "TASK_STATE_COMPLETED"
+# 상대가 "안 했다"고 말한 끝. 취소(CANCELED)는 도구를 부른 뒤일 수 있어 여기 없다.
+_NOT_DONE = frozenset({"TASK_STATE_FAILED", "TASK_STATE_REJECTED"})
+_ANSWER_MAX = 4000
+_REASON_MAX = 400
+# 붙임말 앞의 사유는 짧게 — 실패 알림이 stderr를 줄마다 300자로 잘라(`notify.LINE_MAX`) 끝에 있는 붙임말부터 잃는다.
+_MAYBE_REASON_MAX = 240
+
+# 제어 문자는 뺀다(줄바꿈·탭 제외) — 메일 본문에 있어야 할 이유가 없다.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
-# 제목 안에 박힌 필드 머리글. 제목은 한 줄이라 `| ` 인용이 안 먹으므로
-# 콜론을 `-`로 바꿔 파서가 필드로 읽지 못하게 한다. 제목은 짧고 우리가 만드는
-# 문자열이라 이 정도 훼손은 감수할 수 있다(본문은 증거라서 그럴 수 없다).
-_FIELD_INLINE = re.compile(
-    r"\b(to_email|to|cc|bcc|from|subject|title|body|content)\s*[:：]", re.IGNORECASE)
+_NEWLINE = re.compile(r"\r\n|\r|\n")
 
 # 한도를 넘은 본문 자르기(메일 ① — 글자 자리에서 자르니 태그 중간이라 Outlook이 표를 통째로 잃었다). 표 행 끝에서 자르고 열린 태그를 닫는다. 안내는 주석이 아니라
 # 보이는 행으로 — 받는 사람이 잘린 줄 알아야 한다. 배경을 명시한다(다크모드 반전에서 투명 칸이 어두운 바탕에 앉는다).
 _TAG = re.compile(r"<!--.*?-->|<(/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>", re.S)
 _ROW_END = re.compile(r"</tr\s*>", re.I)
+# 자른 자리에 걸린 태그·엔티티. `값 < 3`처럼 뒤가 이름이 아닌 꺾쇠는 태그가 아니다 — 거기서부터 지우면 본문이 날아간다.
+_PARTIAL = re.compile(r"(?:<(?:[/!a-zA-Z][^<>]*)?|&[#\w]{0,32})\Z")
 _VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 _SECTIONS = frozenset({"table", "tbody", "thead", "tfoot"})
 # 안내 행과 닫는 태그의 자리 — 그만큼 앞의 행 끝에서 잘라 한도 안에 둔다.
 _RESERVE = 2000
 _CUT_ROW = ('<tr><td colspan="{cols}" style="padding:12px 10px;background:#fef0c7;color:#7a3a07;font-size:13px;line-height:1.6;'
             'border-top:2px solid #b54708;">{text}</td></tr>')
-
-
-def neutralize_subject(subject: str) -> str:
-    """제목을 한 줄로 만들고, 그 안의 필드 머리글을 무력화한다.
-
-    줄바꿈을 공백으로만 바꾸면 `제목\nto_email : x`가 `제목 to_email : x`가 되어
-    줄 앵커는 벗어나지만 **문자열 안에는 그대로 남는다.** 어디서나 찾는 파서에는
-    그것으로 충분하다.
-    """
-    flat = " ".join(subject.split())
-    return _FIELD_INLINE.sub(lambda m: m.group(0).replace(":", "-").replace("：", "-"), flat)
-
-
-def neutralize_field_lines(text: str) -> tuple[str, int]:
-    """본문에서 필드 머리글처럼 보이는 줄을 무력화한다.
-
-    지우지 않고 `| `를 붙이는 이유: 조사 보고서의 그 줄이 **증거일 수 있다.**
-    지워 버리면 사람이 원문을 못 본다. 인용 표시는 내용을 남기면서 줄 앵커를 깬다.
-    """
-    lines, changed = [], 0
-    for line in text.split("\n"):
-        if _FIELD_LINE.match(line):
-            lines.append(f"| {line}")
-            changed += 1
-        else:
-            lines.append(line)
-    return "\n".join(lines), changed
 
 
 def _open_tags(html: str) -> list[list]:
@@ -128,8 +84,8 @@ def _open_tags(html: str) -> list[list]:
 
 
 def cut_body(body: str, limit: int) -> str:
-    """한도를 넘은 본문 — 한도 안의 마지막 `</tr>` 직후에서 자르고, 그 표 안에 보이는 안내 행을 붙이고, 열린 태그를 차례로 닫는다. 표 행이 없는 본문(글 보고서)은 전처럼
-    글자 자리에서."""
+    """한도를 넘은 본문 — 한도 안의 마지막 `</tr>` 직후에서 자르고, 그 표 안에 보이는 안내 행을 붙이고, 열린 태그를 차례로 닫는다. 표 행이 없는 본문(글 보고서)은
+    글자 자리에서 자르되, 태그·엔티티 중간이면 그 앞에서 — `<b` 뒤에 붙은 안내는 태그 안이라 안 보인다."""
     if len(body) <= limit:
         return body
     ends = [m.end() for m in _ROW_END.finditer(body, 0, max(0, limit - _RESERVE))]
@@ -145,23 +101,54 @@ def cut_body(body: str, limit: int) -> str:
         out = kept + note + "".join(f"</{name}>" for name, _ in reversed(stack))
         if len(out) <= limit:
             return out
-    return body[:limit] + "\n\n…(본문이 너무 길어 잘렸다)"
+    return _PARTIAL.sub("", body[:limit]) + "\n\n…(본문이 너무 길어 잘렸다)"
 
 
-def compose_input_value(cfg: MailConfig, subject: str, body: str) -> tuple[str, int]:
-    """Agent에 보낼 한 덩어리 텍스트. **조립은 여기 하나뿐이다.**"""
-    safe_body, changed = neutralize_field_lines(_CONTROL.sub("", body))
-    safe_body = cut_body(safe_body, cfg.max_body_chars)
-    return ("to_email : " + ", ".join(cfg.recipients) + "\n"
-            + "subject : " + neutralize_subject(subject) + "\n"
-            + "body : \n" + safe_body), changed
+def as_html(body: str) -> str:
+    """상대는 본문을 HTML로 그린다 — 평문을 그대로 주면 줄이 전부 붙고 `<`부터 사라진다."""
+    if body.lstrip().startswith("<"):
+        return body
+    return _NEWLINE.sub("<br>", escape(body))
+
+
+def compose_text(cfg: MailConfig, subject: str, body: str) -> str:
+    """Agent가 읽을 JSON 문자열. **조립은 여기 하나뿐이다.**
+
+    수신자는 공백 없는 세미콜론으로 잇는다 — 쉼표로 이으면 완료라고 답하고 아무도 못 받는다. ASCII로 이스케이프한다(`json.dumps`
+    기본값): JS로 평가하는 쪽에서 U+2028 같은 글자가 줄바꿈으로 읽히지 않는다.
+    """
+    return json.dumps({"to": ";".join(cfg.recipients),
+                       "subject": " ".join(subject.split()),
+                       "body": cut_body(as_html(_CONTROL.sub("", body)), cfg.max_body_chars)})
+
+
+def _request(text: str, *, context_id: str, message_id: str) -> dict:
+    return {"jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage",
+            "params": {"message": {"contextId": context_id, "messageId": message_id,
+                                   "role": "ROLE_USER", "parts": [{"text": text}]}}}
+
+
+def _url(cfg: MailConfig) -> str:
+    return f"{cfg.api_base}/{cfg.agent_id}"
+
+
+def _headers(cfg: MailConfig) -> dict[str, str]:
+    return {"Content-Type": "application/json", "A2A-Version": "1.0", **cfg.auth_headers()}
+
+
+def preview_of(cfg: MailConfig, subject: str, body: str) -> dict:
+    """나갈 요청. 보내기 전에 눈으로 확인하는 것이라 키는 가리고, 보낸 사람으로 표시될 주소는 남긴다."""
+    fresh = "(보낼 때마다 새 uuid)"
+    return {"url": _url(cfg),
+            "headers": {**_headers(cfg), "x-generative-ai-client": "***", "x-openapi-token": "***"},
+            "body": _request(compose_text(cfg, subject, body), context_id=fresh, message_id=fresh),
+            "recipients": list(cfg.recipients)}
 
 
 class AgentMailSender(MailPort):
-    def __init__(self, cfg: MailConfig, *, clock: Clock, ticker=time.perf_counter):
+    def __init__(self, cfg: MailConfig, *, clock: Clock):
         self._cfg = cfg
         self._clock = clock
-        self._ticker = ticker
 
     def describe(self) -> str:
         return self._cfg.describe()
@@ -171,18 +158,7 @@ class AgentMailSender(MailPort):
         return f"{prefix} {key}".strip() if prefix else key
 
     def preview(self, subject: str, body: str) -> dict:
-        """실제로 나갈 요청. `--dry-run`이 이것을 보여준다.
-
-        보내기 전에 **눈으로 확인할 수 있어야** 한다 — 수신자가 맞는지, 본문의
-        어느 줄이 무력화됐는지. 키는 담지 않는다.
-        """
-        input_value, changed = compose_input_value(self._cfg, subject, body)
-        return {"url": f"{self._cfg.api_base}/{self._cfg.agent_id}?stream=false",
-                "headers": {"Content-Type": "application/json", "x-api-key": "***"},
-                "body": {"input_type": "chat", "output_type": "chat",
-                         "input_value": input_value},
-                "recipients": list(self._cfg.recipients),
-                "neutralized_lines": changed}
+        return preview_of(self._cfg, subject, body)
 
     async def send(self, subject: str, body: str) -> MailResult:
         if not self._cfg.enabled:
@@ -190,86 +166,132 @@ class AgentMailSender(MailPort):
             return MailResult(status="skipped", sent_at=self._clock(),
                               recipients=[], subject=subject,
                               reason="mail.enabled=false")
-        input_value, changed = compose_input_value(self._cfg, subject, body)
-        url = f"{self._cfg.api_base}/{self._cfg.agent_id}?stream=false"
+        trip, broke = _Trip(), None
         try:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=self._cfg.timeout_s,
-                                         verify=verify_arg(self._cfg.tls)) as client:
-                response = await client.post(
-                    url,
-                    json={"input_type": "chat", "output_type": "chat",
-                          "input_value": input_value},
-                    headers={"Content-Type": "application/json",
-                             "x-api-key": self._cfg.api_key.get_secret_value()})
+            async with asyncio.timeout(self._cfg.timeout_s):
+                await self._talk(subject, body, trip)
+        except TimeoutError:
+            broke = f"{self._cfg.timeout_s:g}초 안에 안 끝났다"
         except Exception as exc:                                   # noqa: BLE001
-            return MailResult(status="error", sent_at=self._clock(),
-                              recipients=list(self._cfg.recipients), subject=subject,
-                              neutralized_lines=changed,
-                              error=f"{type(exc).__name__}: {exc}")
-
-        payload, warnings = _decode(response)
-        if response.status_code >= 400:
-            return MailResult(status="error", sent_at=self._clock(),
-                              recipients=list(self._cfg.recipients), subject=subject,
-                              neutralized_lines=changed, response=payload,
-                              warnings=warnings, error=f"HTTP {response.status_code}")
-        # 200이면 "보냈다"로 본다. Agent가 내부적으로 실패했을 때의 응답 규약을
-        # 우리가 모르므로 **응답을 그대로 남긴다** — 삼키지 않는 것이 최선이다.
-        return MailResult(status="sent", sent_at=self._clock(),
+            broke = f"{type(exc).__name__}: {exc}"
+        problem = trip.problem(broke)
+        return MailResult(status="error" if problem else "sent", sent_at=self._clock(),
                           recipients=list(self._cfg.recipients), subject=subject,
-                          neutralized_lines=changed, response=payload, warnings=warnings)
+                          error=" ".join(problem.split()) if problem else None, response=trip.heard())
+
+    async def _talk(self, subject: str, body: str, trip: "_Trip") -> None:
+        import httpx
+
+        payload = json.dumps(_request(compose_text(self._cfg, subject, body),
+                                      context_id=str(uuid4()), message_id=str(uuid4()))).encode("utf-8")
+        # httpx의 타임아웃은 접속·읽기 한 번마다라 조각이 계속 오면 안 걸린다. 상한은 `send`의 전체 상한 하나로 잰다.
+        async with httpx.AsyncClient(timeout=None, verify=verify_arg(self._cfg.tls),
+                                     trust_env=self._cfg.trust_env_proxy) as client:
+            async with client.stream("POST", _url(self._cfg), content=_marked(payload, trip),
+                                     headers={**_headers(self._cfg), "Content-Length": str(len(payload))}) as response:
+                trip.http = response.status_code
+                async for line in _lines(response):
+                    if trip.http == 200 and line.startswith(b"data:"):
+                        trip.take(_loads(line[len(b"data:"):]))
+                    else:
+                        trip.rest += line
 
 
-def summarize_agent_response(payload: Any) -> tuple[Any, list[str]]:
-    """보관할 것만 남기고, Agent가 낸 경고를 뽑아낸다.
-
-    실제 응답은 이런 모양이다(Langflow 계열):
-
-    ```
-    {"session_id": "...",
-     "outputs": [{"inputs": {"input_value": "to_email : ...\nsubject : ...\nbody : <본문 전체>"},
-                  "outputs": [...], "legacy_components": [], "warning": None}]}
-    ```
-
-    **`outputs[*].inputs`는 우리가 보낸 것을 그대로 되돌려준다.** 그대로 보관하면
-    보고서 전체가 **두 번** 저장된다 — 케이스 파일이 두 배가 되고, 본문에 든 것이
-    한 번 더 복제된다. 우리는 무엇을 보냈는지 이미 알고 있으므로 이 메아리는
-    버린다.
-
-    `warning`은 남긴다. Agent가 문제를 말하는 자리로 보이고, 지금 우리의 성공
-    판정은 HTTP 200뿐이라 **이 필드가 유일한 추가 신호**다.
-    """
-    if not isinstance(payload, dict):
-        return payload, []
-
-    warnings: list[str] = []
-    kept = {key: value for key, value in payload.items() if key != "outputs"}
-    outputs = payload.get("outputs")
-    if isinstance(outputs, list):
-        slim = []
-        for item in outputs:
-            if not isinstance(item, dict):
-                slim.append(item)
-                continue
-            # inputs(메아리)와 legacy_components(빈 목록)는 보관 가치가 없다.
-            entry = {k: v for k, v in item.items()
-                     if k not in ("inputs", "legacy_components")}
-            if entry.get("warning"):
-                warnings.append(str(entry["warning"]))
-            slim.append(entry)
-        kept["outputs"] = slim
-
-    text = str(kept)
-    if len(text) > 4000:
-        kept = {"_잘린응답": text[:4000]}
-    return kept, warnings
+async def _marked(payload: bytes, trip: "_Trip"):
+    """본문을 내주면서 **나가기 시작했다**고 적는다 — httpx는 접속(DNS·TCP·TLS·프록시)이 끝나야 본문을 꺼내 간다."""
+    trip.asked = True
+    yield payload
 
 
-def _decode(response: Any) -> tuple[Any, list[str]]:
+async def _lines(response):
+    """바이트에서 `\\n`으로만 가른다. httpx의 `aiter_lines`는 U+2028·U+0085에서도 끊어 JSON 한 줄을 반으로 가른다."""
+    tail = b""
+    async for chunk in response.aiter_bytes():
+        *lines, tail = (tail + chunk).split(b"\n")
+        for line in lines:
+            yield line
+    if tail:
+        yield tail
+
+
+def _maybe(reason: str) -> str:
+    short = reason if len(reason) <= _MAYBE_REASON_MAX else reason[:_MAYBE_REASON_MAX] + "…"
+    return f"{short} — {MAYBE_SENT}"
+
+
+def _loads(raw: bytes) -> Any:
     try:
-        payload = response.json()
-    except Exception:                                              # noqa: BLE001
-        return {"_비JSON응답": response.text[:1000]}, []
-    return summarize_agent_response(payload)
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def _dig(node: Any, *path: str) -> Any:
+    for name in path:
+        node = node.get(name) if isinstance(node, dict) else None
+    return node
+
+
+def _text_of(parts: Any) -> str:
+    texts = [_dig(part, "text") for part in parts] if isinstance(parts, list) else []
+    return "".join(text for text in texts if isinstance(text, str))
+
+
+class _Trip:
+    """한 번 보낸 것의 경과. 어디서 끝나든 **여기까지 본 것**으로 판정한다 — 끝난 까닭(끊김·시간)만으로는 나갔는지 모른다."""
+
+    def __init__(self):
+        self.asked = False                  # 요청 본문을 소켓에 쓰기 시작했는가
+        self.http: int | None = None
+        self.rest = b""                     # `data:` 줄이 아닌 것 — 오류 본문, 또는 SSE로 안 온 JSON
+        self.accepted = False               # 상대가 `result`를 하나라도 보냈는가
+        self.refusal: Any = None            # JSON-RPC error
+        self.task_id: str | None = None
+        self.state: str | None = None
+        self.said = ""                      # 마지막 상태에 딸린 글
+        self.answer = ""
+
+    def take(self, event: Any) -> None:
+        if _dig(event, "error") is not None:
+            self.refusal = event["error"]
+            return
+        result = _dig(event, "result")
+        if not isinstance(result, dict):
+            return
+        self.accepted = True
+        self.task_id = (_dig(result, "task", "id") or _dig(result, "statusUpdate", "taskId")
+                        or _dig(result, "artifactUpdate", "taskId") or self.task_id)
+        status = _dig(result, "statusUpdate", "status") or _dig(result, "task", "status")
+        if _dig(status, "state"):
+            self.state, self.said = str(status["state"]), _text_of(_dig(status, "message", "parts"))
+        self.answer += _text_of(_dig(result, "artifactUpdate", "artifact", "parts"))
+
+    def heard(self) -> dict | None:
+        """결과에 남길 답. **완료가 도착을 뜻하지는 않아서**(쉼표로 이은 수신자) 답의 글을 사람이 볼 수 있어야 한다."""
+        if not self.accepted:
+            return None
+        answer = self.answer if len(self.answer) <= _ANSWER_MAX else self.answer[:_ANSWER_MAX] + "…"
+        return {"task_id": self.task_id, "state": self.state, "answer": answer}
+
+    def problem(self, broke: str | None) -> str | None:
+        """안 보내졌거나 모르면 사유, 완료면 None. `broke`는 스트림이 도중에 끝난 까닭."""
+        if not self.asked:
+            return f"보내기 전에 실패 — {broke}"
+        body = " ".join(self.rest.decode("utf-8", errors="replace").split())[:_REASON_MAX]
+        if self.http not in (None, 200):
+            when = next_access_text(_loads(self.rest)) if self.http == 429 else None
+            reason = " — ".join(filter(None, (f"HTTP {self.http}", when and f"다음 가능 시각 {when}", body)))
+            # 3xx·4xx는 처리하지 않겠다는 답이다. 5xx는 게이트웨이가 뒤를 기다리다 낸 것일 수 있고, 다른 2xx는 받았다는 뜻이다.
+            return reason if 300 <= self.http < 500 else _maybe(reason)
+        if not self.accepted and self.refusal is None:
+            self.take(_loads(self.rest))                           # 요청 자체의 오류는 SSE가 아니라 JSON 한 덩어리로 오기도 한다
+        if self.refusal is not None:
+            reason = f"JSON-RPC 오류 {_dig(self.refusal, 'code')}: {str(_dig(self.refusal, 'message') or self.refusal)[:_REASON_MAX]}"
+            return _maybe(reason) if self.accepted else reason
+        if self.state == _COMPLETED:
+            return None
+        if self.state in _NOT_DONE:
+            return f"{self.state} — {(self.said or self.answer or '사유를 안 줬다')[:_REASON_MAX]}"
+        reason = " — ".join(filter(None, (broke or "최종 상태 없이 끝났다", f"마지막 상태 {self.state or '없음'}",
+                                          (self.said or self.answer)[:_REASON_MAX] if self.accepted else body)))
+        return _maybe(reason)

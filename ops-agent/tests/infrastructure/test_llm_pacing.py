@@ -1,7 +1,7 @@
 """429(분당 할당량) 뒤 기다리기와 호출 간 최소 간격 — 게이트웨이 단위로 공유한다(할당량이 모델을 가리지 않는다)."""
 from datetime import datetime, timedelta, timezone
 
-from src.infrastructure.llm_pacing import Pacer, next_access_wait, pacer_for
+from src.infrastructure.llm_pacing import Pacer, next_access_text, next_access_wait, pacer_for
 
 T0 = datetime(2026, 10, 8, 9, 0, tzinfo=timezone.utc)
 
@@ -17,6 +17,16 @@ def test_nextAccessTime을_여러_모양으로_읽는다():
     assert next_access_wait({"error": "quota"}, now=T0) is None
     assert next_access_wait("not json", now=T0) is None
     assert next_access_wait({"nextAccessTime": "언제?"}, now=T0) is None
+
+
+def test_nextAccessTime을_사람이_읽을_UTC로_말한다():
+    """메일은 기다리지 않고 이 시각을 실패 사유에 적는다. 못 읽는 모양이면 온 그대로 — 던지면 발송 결과가 통째로 사라진다."""
+    assert next_access_text({"error": {"nextAccessTime": "2026-12-24T14:31:00+09:00"}}) == "2026-12-24 05:31:00 UTC"
+    assert next_access_text({"nextAccessTime": "2026-12-24T05:31:00"}) == "2026-12-24 05:31:00 UTC"
+    assert next_access_text({"nextAccessTime": "곧"}) == "곧"
+    empty = "0001-01-01T00:00:00+09:00"                       # 날짜가 빈 값 — UTC로 옮기면 1년 앞이라 넘친다
+    assert next_access_text({"nextAccessTime": empty}) == empty
+    assert next_access_text({"error": "quota"}) is None and next_access_text(None) is None
 
 
 async def test_pacer는_게이트웨이_단위로_최소_간격을_지킨다():

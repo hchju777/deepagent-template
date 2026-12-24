@@ -2830,3 +2830,18 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - 테스트 먼저(RED → GREEN): 읽기마다 3.5초·8초가 흘러도 읽기 15 상한까지 가고 홉·다음 칸·멈춤이 시간 없이 돈 걷기와 같다 / 8초 사슬은 깊이 4 상한 / 9초면 14번째 읽기 뒤
   `120초 상한`. 30초를 전제로 시계가 20초씩 가던 테스트 둘(상한 셋, 메시지 읽기를 뺀 시간)은 상한의 2/3씩 가게 고쳤다 — 뜻은 그대로. 스윕 +3(1774).
 
+#### 메일 ③ (12-24) ✅ — 메일 발송 API를 A2A로 (사람 요청 12-24)
+
+- 사내 메일 Agent가 A2A 1.0(JSON-RPC `SendStreamingMessage`, 답은 SSE)으로 바뀌었다. 요청·사내 답·코드 대조는 [review-12a-4.md](review-12a-4.md), 지금 모양과 결과 읽는
+  법은 [step-08-mail.md](step-08-mail.md).
+- `mail_agent.py`: 수신자(세미콜론)·제목·본문을 `json.dumps` 한 덩어리로. 평문 본문은 escape + `<br>`. 마지막 상태가 `TASK_STATE_COMPLETED`일 때만 `sent`. 상대에 중복 제거가
+  없어 다시 보내지 않고, 요청 본문을 소켓에 쓰기 시작한 뒤의 실패에만 "메일이 나갔을 수 있다. 받은 편지함 확인"을 붙인다. `timeout_s`는 전체 상한(httpx의 타임아웃은 읽기 한
+  번마다라 조각이 계속 오면 안 걸린다). 머리글 무력화·`neutralized_lines`·`warnings`·응답 메아리 정리는 걷었다.
+- `schema_mail.py`: `api_key` → `client_key`·`pass_key`·`user_email`(켜면 필수), `trust_env_proxy`. 헤더에 못 싣는 값은 기동에서 거부 — 줄바꿈이 섞인 키로 보내 보니 라이브러리
+  오류 글에 키가 통째로 찍혔다.
+- 요청에 없던 것 둘:
+  - `cut_body`의 글자 자리 자르기가 태그·엔티티 중간이면 그 앞에서 자른다. 평문도 이제 HTML이라 `<b` 뒤에 붙은 안내가 안 보였다.
+  - `report run`·`mail send`의 실패 사유를 stderr에도 찍는다. 스케줄의 실패 알림은 `report/resend`를 안내하면서 stderr 끝만 싣는데, 사유는 stdout에만 있었다.
+- 실제 소비자 확인: 가짜 Agent에 진짜 CLI로 보내고, 받은 `text`를 Node의 `eval`·`new Function`·`JSON.parse`로 읽어 따옴표·역슬래시·`${}`·U+2028이 든 본문이 셋 다 글자 그대로
+  나왔다. 끊김·응답 전 끊김·시간 초과·504는 붙임말이 붙고 요청은 한 번, FAILED·429·CONNECT를 거절한 프록시는 안 붙는다. **실제 사내 Agent로는 안 보내 봤다.**
+- 테스트 먼저(RED → GREEN). 스윕 +53(1827).

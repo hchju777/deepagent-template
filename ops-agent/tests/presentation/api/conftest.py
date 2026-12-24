@@ -68,7 +68,9 @@ ENV = {"LLM_BASE_URL": "https://gw-user:gw-secret@gw.example.com/v1",
        "LLM_PASS_KEY": "pass-secret-1",
        "LLM_CLIENT_KEY": "client-secret-2",
        "MAIL_AGENT_ID": "agent-7",
-       "MAIL_AGENT_API_KEY": "mail-secret-3",
+       "MAIL_CLIENT_KEY": "mail-secret-3",
+       "MAIL_PASS_KEY": "mail-secret-5",
+       "MAIL_USER_EMAIL": "sender@example.com",
        "REDIS_PASSWORD": "redis-secret-4"}
 
 APP_JSON = {
@@ -79,7 +81,8 @@ APP_JSON = {
             "client_key": "${LLM_CLIENT_KEY}"},
     "mail": {"enabled": True, "recipients": ["ops@example.com", "lead@example.com"],
              "api_base": "https://agent.example.net/api/v1/run",
-             "agent_id": "${MAIL_AGENT_ID}", "api_key": "${MAIL_AGENT_API_KEY}"},
+             "agent_id": "${MAIL_AGENT_ID}", "client_key": "${MAIL_CLIENT_KEY}",
+             "pass_key": "${MAIL_PASS_KEY}", "user_email": "${MAIL_USER_EMAIL}"},
 }
 
 SCENARIO = {

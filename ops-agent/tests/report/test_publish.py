@@ -21,7 +21,7 @@ HTML = "<!DOCTYPE html><html><body>리포트</body></html>"
 
 ENABLED = MailConfig(enabled=True, recipients=["ops@example.com"],
                      api_base="https://agent.example.net/api", agent_id="a1",
-                     api_key="hunter2-secret")
+                     client_key="hunter1-secret", pass_key="hunter2-secret", user_email="sender@example.com")
 
 
 FIXED = lambda: datetime(2026, 9, 7, 8, 0)          # noqa: E731
@@ -147,8 +147,8 @@ async def test_dry_run_미리보기에_키가_없다(tmp_path, window, clock):
                               mail=RecordingMailSender(ENABLED, clock=clock),
                               dry_run=True)
 
-    assert published.preview["headers"]["x-api-key"] == "***"
-    assert "hunter2-secret" not in str(published.preview)
+    assert published.preview["headers"]["x-openapi-token"] == "***"
+    assert "-secret" not in str(published.preview)
 
 
 # ── 장부가 있는 날 — 보낸 HTML을 덮지 않는다 ─────────────────────────────

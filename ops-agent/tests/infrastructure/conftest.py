@@ -8,9 +8,10 @@ httpx를 목으로 갈아끼우지 않는 이유: 그러면 "헤더가 실제로
 "헤더가 맞게 나갔다"는 증거다.
 """
 import json
+import socket
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 import pytest
 
@@ -151,25 +152,68 @@ def gateway():
         server.server_close()
 
 
-# ── 메일 Agent 대역 ───────────────────────────────────────────────────
+# ── 메일 Agent 대역 (A2A 1.0, SSE) ────────────────────────────────────
 
-MAIL_API_KEY = "mail-key-789"
-_FIELD = __import__("re").compile(r"^\s*(to_email|subject)\s*:\s*(.*)$",
-                                  __import__("re").IGNORECASE)
+MAIL_CLIENT_KEY = "mail-client-1"
+MAIL_PASS_KEY = "mail-pass-2"
+MAIL_USER = "sender@example.com"
+
+CUT, HANG = "끊는다", "멈춘다"          # 대본의 특별한 걸음
+
+
+def rpc(result: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": 1, "result": result}
+
+
+def rpc_error(message: str, code: int = -32603) -> dict:
+    return {"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}}
+
+
+def task_event(state: str = "TASK_STATE_SUBMITTED") -> dict:
+    return rpc({"task": {"id": "task-1", "contextId": "c", "status": {"state": state}}})
+
+
+def status_event(state: str, text: str | None = None) -> dict:
+    status = {"state": state}
+    if text is not None:
+        status["message"] = {"messageId": "m", "role": "ROLE_AGENT", "parts": [{"text": text}]}
+    return rpc({"statusUpdate": {"taskId": "task-1", "contextId": "c", "status": status}})
+
+
+def answer_event(text: str) -> dict:
+    return rpc({"artifactUpdate": {"taskId": "task-1", "contextId": "c",
+                                   "artifact": {"artifactId": "a", "parts": [{"text": text}]}}})
+
+
+def finished(answer: str = "보냈습니다", state: str = "TASK_STATE_COMPLETED") -> list:
+    """사내에서 본 차례 그대로."""
+    return [task_event(), status_event("TASK_STATE_WORKING"), answer_event(answer), status_event(state)]
 
 
 class _AgentRecorder:
+    """받은 것과, 어떻게 답할지의 대본."""
+
     def __init__(self):
         self.requests: list[dict] = []
-        self.status = 200
-        self.warning = None
+        self.delivered: list[str] = []
+        # 대본 — dict는 `data:` 한 줄, bytes는 그대로, float은 그만큼 쉼, CUT은 연결을 끊음, HANG은 시험이 끝날 때까지 멈춤.
+        self.steps: list = finished()
+        self.cut_before_reply = False
+        self.hang_before_reply = False
+        # 200이 아니거나 SSE가 아닌 답 — (상태 코드, JSON 본문).
+        self.plain: tuple[int, dict] | None = None
+        self.stalled_status: int | None = None      # 상태 줄과 헤더만 보내고 본문이 안 끝나는 답
+        self.released = threading.Event()
 
 
 def _agent_handler_for(recorder: "_AgentRecorder"):
     class Handler(BaseHTTPRequestHandler):
+        # 1.1이어야 청크로 보내다 끊은 것(중간 끊김)과 다 보내고 닫은 것(정상 끝)이 받는 쪽에서 갈린다.
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, *a): pass
 
-        def _send(self, code, body):
+        def _json(self, code, body):
             raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -177,37 +221,58 @@ def _agent_handler_for(recorder: "_AgentRecorder"):
             self.end_headers()
             self.wfile.write(raw)
 
-        def do_POST(self):
-            if self.headers.get("x-api-key") != MAIL_API_KEY:
-                return self._send(401, {"detail": "invalid api key"})
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                              or b"{}")
-            recorder.requests.append({"path": self.path, "body": body})
-            if recorder.status >= 400:
-                return self._send(recorder.status, {"detail": "boom"})
+        def _cut(self):
+            self.close_connection = True
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_RDWR)
 
-            # **일부러 제일 취약한 파서**: 줄 앵커로 찾고 여러 개면 마지막이 이긴다.
-            # 본문 주입이 통하면 여기서 수신자가 바뀌어 보인다.
-            parsed = {}
-            for line in body.get("input_value", "").split("\n"):
-                match = _FIELD.match(line)
-                if match:
-                    parsed[match.group(1).lower()] = match.group(2).strip()
-            recipients = [a.strip() for a in parsed.get("to_email", "").split(",")
-                          if a.strip()]
-            # **실제 Agent와 같은 모양**으로 돌려준다(Langflow 계열):
-            # outputs[*].inputs 가 우리가 보낸 것을 통째로 되돌려준다.
-            self._send(200, {
-                "session_id": "sess-fake",
-                "outputs": [{
-                    "inputs": {"input_value": body.get("input_value", "")},
-                    "outputs": [{"results": {"message": {"text": "보냈습니다"}}}],
-                    "legacy_components": [],
-                    "warning": recorder.warning,
-                }],
-                "delivered_to": recipients,
-                "read_subject": parsed.get("subject", ""),
-            })
+        def _chunk(self, raw: bytes):
+            self.wfile.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+            self.wfile.flush()
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            recorder.requests.append({"path": self.path, "headers": dict(self.headers.items()), "body": body})
+            if (self.headers.get("x-generative-ai-client") != MAIL_CLIENT_KEY
+                    or self.headers.get("x-openapi-token") != f"Bearer {MAIL_PASS_KEY}"
+                    or self.headers.get("x-generative-ai-user-email") != MAIL_USER):
+                return self._json(401, {"message": "unauthorized"})
+            if recorder.plain is not None:
+                return self._json(*recorder.plain)
+            if recorder.stalled_status is not None:
+                self.send_response(recorder.stalled_status)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                recorder.released.wait(10)
+                return self._cut()
+            # 실제 Agent는 text를 JS로 평가한다 — JSON은 그 부분집합이라 json으로 읽는다. 수신자는 세미콜론으로만 가른다:
+            # 쉼표로 이으면 한 덩어리 주소가 되어 완료라고 답하고 아무에게도 안 간다(사내 확인).
+            mail = json.loads(body["params"]["message"]["parts"][0]["text"])
+            recorder.delivered += [a for a in mail["to"].split(";") if "," not in a and " " not in a]
+            if recorder.cut_before_reply:
+                return self._cut()
+            if recorder.hang_before_reply:
+                recorder.released.wait(10)
+                return self._cut()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                for step in recorder.steps:
+                    if step == CUT:
+                        return self._cut()
+                    if step == HANG:
+                        recorder.released.wait(10)
+                        return self._cut()
+                    if isinstance(step, float):
+                        time.sleep(step)
+                        continue
+                    self._chunk(step if isinstance(step, bytes)
+                                else b"data: " + json.dumps(step, ensure_ascii=False).encode("utf-8") + b"\n\n")
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:                     # 상한에 걸린 클라이언트가 먼저 끊었다
+                self.close_connection = True
     return Handler
 
 
@@ -215,12 +280,14 @@ def _agent_handler_for(recorder: "_AgentRecorder"):
 def mail_agent():
     """(api_base, recorder)를 돌려준다."""
     recorder = _AgentRecorder()
-    server = HTTPServer(("127.0.0.1", 0), _agent_handler_for(recorder))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _agent_handler_for(recorder))
+    server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01},
                               daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/api/v1/run", recorder
+        yield f"http://127.0.0.1:{server.server_port}/a2a", recorder
     finally:
+        recorder.released.set()
         server.shutdown()
         server.server_close()

@@ -23,7 +23,8 @@ def config(tmp_path):
     (root / "app.json").write_text(json.dumps({
         "timezone": "Asia/Seoul", "llm": {"adapter": "echo", "model": "dev"},
         "mail": {"enabled": True, "recipients": ["ops@example.com", "lead@example.com"],
-                 "api_base": "https://agent.example.net/api", "agent_id": "a1", "api_key": "k"}}),
+                 "api_base": "https://agent.example.net/api", "agent_id": "a1",
+                 "client_key": "c", "pass_key": "p", "user_email": "sender@example.com"}}),
         encoding="utf-8")
     (root / "registry.json").write_text(json.dumps({"sites": [
         {"gbm": "mx", "fct": "gumi"}, {"gbm": "mx", "fct": "sevt"}]}), encoding="utf-8")
@@ -296,3 +297,12 @@ def test_이미_보냈으면_파일을_안_쓰니_정리도_안_한다(config, m
     old_files(config[2])
     assert run(config) == exit_codes.ALREADY_SENT
     assert (config[2] / "daily-alarm-2026-08-31.html").exists()
+
+
+def test_발송_실패의_사유가_실패_알림에_실리는_stderr_끝에_나온다(config, monkeypatch, capsys):
+    """알림은 "resend 하라"고 안내하면서 stderr 끝만 싣는다 — "나갔을 수 있다"가 stdout에만 있으면 읽은 사람이 두 통을 보낸다."""
+    from src.presentation.api.notify import stderr_tail
+
+    Mail(status="error").install(monkeypatch)
+    assert run(config) == exit_codes.FAILED
+    assert "메일 실패 — 게이트웨이 500" in stderr_tail(capsys.readouterr().err)[-1]

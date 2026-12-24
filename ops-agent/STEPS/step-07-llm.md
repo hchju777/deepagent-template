@@ -30,7 +30,7 @@
 ### env 이름 규칙
 
 ```
-{무엇에 붙는가}_{무엇인가}        LLM_PASS_KEY, MAIL_AGENT_API_KEY, REDIS_PASSWORD
+{무엇에 붙는가}_{무엇인가}        LLM_PASS_KEY, MAIL_CLIENT_KEY, REDIS_PASSWORD
 ```
 
 **벤더 이름을 넣지 않는다.** `GAUSS_LLM_PASS_KEY`나 `FABRIX_TOKEN`이라고 쓰면
@@ -343,5 +343,5 @@ tests/live/test_live_llm.py               6   사내에서만 (live_llm 마커)
 
 → 다음: [8단계 — 메일 발송 Agent API](step-08-mail.md)
 
-메일 Agent는 한 텍스트 필드(`input_value`)에 수신자·제목·본문을 담아 보내고
-Agent가 그것을 파싱해 메일로 보낸다.
+메일 Agent는 A2A로 부르고, 수신자·제목·본문을 JSON 문자열 하나에 담아 보낸다. 키 이름은
+여기와 같지만 **가는 헤더가 반대다.**
