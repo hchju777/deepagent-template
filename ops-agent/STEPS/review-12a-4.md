@@ -1684,3 +1684,32 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   - 요청이 안 정한 것: HTTP 3xx는 안 붙이고 200이 아닌 2xx는 붙인다. `TASK_STATE_REJECTED`(하지 않기로 했다)는 FAILED처럼 안 붙이고, `CANCELED`·`INPUT_REQUIRED`·
     `AUTH_REQUIRED`·모르는 상태로 끝나면 붙인다.
   - 답은 [reply.md](reply.md)의 메일 A2A 교체.
+
+## 리포트 메일 — 빈 리포트와 중복 발송 막기 (12-30, 사람) → 메일 ④
+
+- 문제(사람이 재현): 전 법인을 못 읽어도 메일이 나가고 "보냄"이 된다 / 두 프로세스가 동시에 돌면 2통 / 보내는 중에 죽으면 장부가 없어 재실행 때 또 나간다.
+- 요청:
+  1. `report run`: 보내는 실행인데 읽은 법인이 0이거나 못 읽은 법인(error)이 절반 이상이면 HTML도 안 쓰고 메일 없이 종료 코드 1. 설정으로 뺀 법인은 안 센다. dry-run과
+     `mail.enabled=false`는 지금대로 파일을 만든다.
+  2. 장부에 `state`(claimed/sent/unknown). 없는 옛 장부는 sent로 읽는다.
+  3. 보내기 직전 장부를 `open("x")`로 만들어 잡는다(claimed). 이미 있으면 안 보내고 ALREADY_SENT, 못 쓰면 안 보내고 종료 코드 1.
+  4. 보낸 뒤: 성공이면 sent, 나갔는지 모르면 unknown, 확실히 안 나갔으면 장부를 지운다(`--force`였으면 원래 장부로 되돌린다).
+  5. "나갔는지 모름"은 문구가 아니라 `MailResult.maybe_sent`(bool)로. 발송 중 예외도 True.
+  6. `/report/resend`도 3·4와 같은 함수로 잡고 적는다. 하위 프로세스라 bool을 못 받으니 시간 초과이거나 stderr에 "나갔을 수 있다" 상수가 있으면 unknown. 자리가 없어 못
+     띄우면 장부를 놓는다. 409 문구는 state를 말한다.
+  7. 스케줄러가 5분마다 본다: 15분 넘은 claimed, 슬롯 뒤 40분이 지나도 장부 없는 날 → `notify_to`에 날마다 한 번. 알린 claimed는 unknown으로. 실패 알림이 이미 간 날은 빼고,
+     unknown이면 실패 알림에 "받은 편지함 먼저 확인"을 넣는다.
+- 완료 기준: 전 법인 실패 0통 / 같은 output으로 CLI 둘 동시 실행 1통 / 발송 중 kill 뒤 재실행 0통 추가, 알림 1건 / 1~7 각각 테스트. 가짜 메일 서버로만.
+- **코드 확인**(12-30):
+  - `publish()`를 부르는 곳은 `report run`과 CLI `schedule`(`_job_for`) 둘이다. `schedule`은 장부를 안 본다(plan-alarm-api "손대지 않은 것").
+  - 장부는 집계 **전에** 한 번 보고 발송 **뒤에** 쓴다 — 집계·LLM이 도는 몇 분이 통째로 틈이다. `publish()`는 HTML을 먼저 쓰므로, 진 쪽이 이긴 쪽이 보낸 HTML도 덮는다.
+  - `SiteOutcome.status`는 ok/error/skipped이고 skipped는 전부 설정에서 온다(registry에서 꺼짐, mongodb 설정 없음).
+  - 실패 알림은 `report/resend (date=…)`를 안내한다. 장부가 남은 날이면 그대로는 409다 — `force=true`까지 말해야 한다.
+- 방향: **메일 ④**
+  - 잡는 자리는 `publish()` 안, HTML을 쓰기 **전**. 진 쪽은 HTML도 안 쓴다 — 쓰면 이긴 쪽이 보낸 HTML이 다른 숫자로 덮인다. 조립이 한 곳이라 CLI `schedule`도 같이 막힌다.
+  - `--force`는 무엇이 있든 덮어 잡고 원래 바이트를 쥐고 있는다. 되돌리거나 지우는 것은 장부가 아직 **내가 잡은 그대로**일 때만 — 그 사이 다른 실행이 넘겨받았으면 그쪽 것이다.
+  - 예약 실행이 보내다 죽으면 실패 알림이 그 장부를 unknown으로 바꾼다(작업 id가 같을 때, 알림이 나갔을 때). 알림이 안 나갔으면 claimed로 남아 5분마다 보는 쪽이 알린다.
+  - 장부가 없는 날은 **지금 돌고 있는 작업이 있으면 다음 번으로 미룬다** — 그 작업이 그 장부를 쓰는 중일 수 있다.
+  - output이 재시작에 안 남는 배포에서는 장부도 사라진다(받아들인 위험, 11-02) — 그때 이 막기는 듣지 않고, 슬롯 뒤에 다시 뜨면 "장부 없음" 알림이 한 통 간다. 알림 글이 그
+    경우를 말한다.
+  - 답은 [reply.md](reply.md)의 메일 ④.
