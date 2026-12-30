@@ -1713,3 +1713,21 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   - output이 재시작에 안 남는 배포에서는 장부도 사라진다(받아들인 위험, 11-02) — 그때 이 막기는 듣지 않고, 슬롯 뒤에 다시 뜨면 "장부 없음" 알림이 한 통 간다. 알림 글이 그
     경우를 말한다.
   - 답은 [reply.md](reply.md)의 메일 ④.
+
+## Mongo `limit` 검사와 `.dockerignore` (12-30, 사람) → 요청 B
+
+- 문제: `find`는 잘렸는지 알려고 `limit + 1`을 보낸다. `limit=-1`이면 0이 되고, **Mongo에서 0은 무제한**이다 — 컬렉션 전체를 읽는다.
+- 요청:
+  1. `mongo_reader.find`: `limit`는 1~200000의 정수만(bool도 거부). 벗어나면 DB에 안 나가고 failed. None일 때만 기본값.
+  2. 가짜 Mongo(`stubs`)도 같은 함수로 검사.
+  3. `.dockerignore` 추가: `.env`, `.env.*`, `.git`, `.venv`, `.vscode`, `.claude`, `.pytest_cache`, `**/__pycache__`, `output`.
+- 완료 기준: `limit` -1, 0, True, "5", 200001 모두 DB에 안 나가고 실패 / 120000은 통과.
+- **코드 확인**(12-30):
+  - `limit`를 정하는 곳은 셋이다. 리드의 `mongo.find`(값을 안 보고 그대로 넘긴다 — -1을 낼 수 있다), `peek mongo --limit`, 리포트의 `source.sample`.
+  - 지금은 `limit or 기본값`이라 0이 조용히 기본값 50이 된다. "None일 때만"이면 0은 실패다.
+  - 리포트의 `sample`은 하한만 있고 상한이 없다(기본 50000, `daily-alarm`은 120000). 200000을 넘게 적으면 이제 **밤에 전 법인이 실패**한다.
+  - 가짜는 `limit`가 음수면 뒤에서 자른 목록을, 0이면 빈 목록을 "잘렸다"며 성공으로 준다 — 실서버와 다른 답이다.
+  - 이 리포에 Dockerfile은 없다(사내 것을 쓴다). 빌드 컨텍스트는 `src/`·`config/`가 있는 폴더라 여기서는 `ops-agent/`다. 앱은 그 폴더의 `.env`를 **있으면** 읽는다.
+- 방향: **요청 B**
+  - `limit_problems`를 `filter_problems` 옆에 두고 진짜와 가짜가 같이 부른다. 상한 값은 `domain/ports.py`에 둔다 — 리포트 config도 같은 수로 막아 **기동에서** 알린다.
+  - `.dockerignore`는 `ops-agent/`에. 실제 `docker build`의 컨텍스트로 무엇이 들어가는지 본다(데몬이 없으면 Docker가 쓰는 규칙으로).
