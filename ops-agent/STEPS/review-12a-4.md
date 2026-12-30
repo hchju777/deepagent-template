@@ -1731,3 +1731,24 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
 - 방향: **요청 B**
   - `limit_problems`를 `filter_problems` 옆에 두고 진짜와 가짜가 같이 부른다. 상한 값은 `domain/ports.py`에 둔다 — 리포트 config도 같은 수로 막아 **기동에서** 알린다.
   - `.dockerignore`는 `ops-agent/`에. 실제 `docker build`의 컨텍스트로 무엇이 들어가는지 본다(데몬이 없으면 Docker가 쓰는 규칙으로).
+
+## API 인증 (12-30, 사람) → 요청 C
+
+- 문제: 메일 발송, output 삭제, 스케줄 정지를 아무나 부를 수 있다.
+- 요청:
+  1. 미들웨어 하나로 `/health`·`/ready`만 빼고 모든 경로(문서, `/output` 포함)에 HTTP Basic. 비교는 `secrets.compare_digest`.
+  2. 값은 env `OPS_API_USER`·`OPS_API_PASSWORD`. 비면 그 경로들은 503, 스케줄 발송은 계속. `/ready`는 빠진 이름을 말하고 503.
+  3. 틀리면 401 + `WWW-Authenticate: Basic`.
+  4. GET·HEAD가 아닌 요청에 Origin이 있고, Host·X-Forwarded-Host와 다르면 403.
+  5. 실제 아이디·비밀번호를 코드, config, Dockerfile, README, 테스트, 로그, API 응답에 적지 않는다. 기본값도 두지 않는다. 테스트는 가짜 값만.
+- 완료 기준: 등록된 모든 경로를 돌며 인증 없이 401(두 경로만 200) / env가 비면 503 / 남의 Origin 403 / 진단 API 응답에 비밀번호 없음 / 진짜 uvicorn으로 한 번 확인.
+- **코드 확인**(12-30):
+  - 경로는 라우터 셋과 FastAPI가 만드는 문서 넷(`/docs`·`/redoc`·`/openapi.json`·`/docs/oauth2-redirect`)이다. 라우터에 의존성으로 걸면 문서 넷이 빠진다 — 미들웨어여야 한다.
+  - 스케줄러는 같은 프로세스의 태스크이고 HTTP를 안 거친다. 막아도 발송은 그대로다.
+  - `/diag/env`는 config가 참조하는 이름만 보인다. 새 두 이름은 config가 참조하지 않으므로 안 나온다.
+  - `.env.example`의 이름은 config가 참조하는 것과 같아야 한다는 시험이 있다 — 이 둘은 앱이 직접 읽으므로 그 시험이 알아야 한다.
+- 방향: **요청 C**
+  - `src/presentation/api/auth.py` 하나. 순서는 `/health`·`/ready` 통과 → env가 비면 503 → 남의 Origin 403 → 인증 401. Origin을 인증보다 먼저 본다 — 남의 페이지가 보낸 요청에 401을
+    주면 브라우저가 그 페이지에서 로그인 창을 띄울 수 있다.
+  - Origin은 Host나 X-Forwarded-Host **어느 하나와 같으면** 통과다. 프록시 뒤에서는 Host가 안쪽 이름이고 X-Forwarded-Host가 바깥 이름이다. `Origin: null`은 어느 쪽과도 다르다.
+  - 등록되지 않은 경로도 401이다(404가 아니라) — 무엇이 있는지 인증 없이 알 수 없다.
