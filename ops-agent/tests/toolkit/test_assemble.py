@@ -2,6 +2,7 @@
 
 코드 쪽(번들이 신선한가, 사이트 값을 입히는가)은 `tests/knowledge/test_cli_code.py`가 본다. 여기는 그것과 어댑터를 묶는 자리다.
 """
+import ast
 import inspect
 from datetime import datetime
 
@@ -67,7 +68,8 @@ def test_case_walk와_case_investigate는_스스로_조립하지_않고_같은_�
     from src import __main__ as cli
     opened = []
     for command in (cli.cmd_case_walk, cli.cmd_case_investigate):
-        source = inspect.getsource(command)
-        assert not [name for name in ("build_adapters(", "code_if_ready(", "build_code(", ".adapters.close(") if name in source], command.__name__
-        opened.append([line.strip() for line in source.splitlines() if "open_site(" in line])
-    assert opened[0] == opened[1] and len(opened[0]) == 1 and opened[0][0].endswith(")")
+        # 글자가 아니라 구문으로 본다 — 포매터가 호출을 여러 줄로 나누면 줄로 견주는 검사는 깨진다(사내에서 났다).
+        calls = [(ast.unparse(node.func), ast.unparse(node)) for node in ast.walk(ast.parse(inspect.getsource(command))) if isinstance(node, ast.Call)]
+        assert not {"build_adapters", "code_if_ready", "build_code", "tools.adapters.close"} & {name for name, _ in calls}, command.__name__
+        opened.append([call for name, call in calls if name == "open_site"])
+    assert opened[0] == opened[1] and len(opened[0]) == 1
