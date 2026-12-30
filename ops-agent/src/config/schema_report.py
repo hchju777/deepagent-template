@@ -13,7 +13,7 @@
 "무엇을 읽는가"는 config가 안다.**
 """
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
@@ -173,7 +173,8 @@ class CommentSpec(StrictModel):
     리포트 종류가 늘어도 프롬프트가 섞이지 않는다.
     """
     enabled: bool = False
-    prompt_file: str = Field(default="prompts/alarm-daily.md", min_length=1)
+    # `= Field(...)`로 적으면 pylint가 이 값을 문자열이 아니라 FieldInfo로 보고 아래 `startswith`에 E1101을 낸다.
+    prompt_file: Annotated[str, Field(min_length=1)] = "prompts/alarm-daily.md"
     # 답의 길이 상한. 넘으면 **자르지 않고 거부한다** — 자르면 문장이 중간에 끊겨서
     # "무슨 말인지 모를 코멘트"가 리포트에 실린다. 없는 것이 낫다.
     max_chars: int = Field(default=700, ge=50, le=5000)
