@@ -4587,7 +4587,45 @@ CASES += [
  ('.dockerignore에서 비밀이 빠진다', RB_DKI, '\n.env\n', '\n', ['tests/test_dockerignore.py::test_비밀과_산출물은_이미지에_안_들어간다']),
 ]
 
-assert len(CASES) >= 1913, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 요청 C — /health·/ready만 빼고 전부 HTTP Basic, 값이 없으면 503, 남의 페이지의 쓰기는 403 ──
+RC_AUT = ROOT / "src/presentation/api/auth.py"
+RC_ASM = ROOT / "src/presentation/api/assembly.py"
+RC_RRT = ROOT / "src/presentation/api/routes_root.py"
+RC_DEN = ROOT / "src/presentation/api/diag_env.py"
+CASES += [
+ ('미들웨어를 안 단다', RC_ASM, '    app.add_middleware(BasicAuth, env=env)\n', '', ['tests/presentation/api/test_auth.py::test_등록된_모든_경로가_인증_없이는_401이고_두_경로만_200']),
+ ('/version도 열어 둔다', RC_AUT, 'frozenset({"/health", "/ready"})', 'frozenset({"/health", "/ready", "/version"})', ['tests/presentation/api/test_auth.py::test_등록된_모든_경로가_인증_없이는_401이고_두_경로만_200']),
+ ('문서를 열어 둔다', RC_AUT, 'frozenset({"/health", "/ready"})', 'frozenset({"/health", "/ready", "/docs"})', ['tests/presentation/api/test_auth.py::test_등록된_모든_경로가_인증_없이는_401이고_두_경로만_200']),
+ ('/ready를 막는다', RC_AUT, 'frozenset({"/health", "/ready"})', 'frozenset({"/health"})', ['tests/presentation/api/test_auth.py::test_등록된_모든_경로가_인증_없이는_401이고_두_경로만_200']),
+ ('/health로 시작하면 다 연다', RC_AUT, 'scope["path"] in OPEN_PATHS', 'scope["path"].startswith(tuple(OPEN_PATHS))', ['tests/presentation/api/test_auth.py::test_등록_안_된_경로도_401이다']),
+ ('env가 비면 인증을 건너뛴다', RC_AUT, '        if self._blocked:\n            return JSONResponse(', '        if self._blocked:\n            return None\n            return JSONResponse(', ['tests/presentation/api/test_auth.py::test_env가_비면_503이고_ready가_빠진_이름을_말한다']),
+ ('env가 비어도 빈 값으로 견준다', RC_AUT, 'bool(missing_auth_env(env))', 'False', ['tests/presentation/api/test_auth.py::test_env가_비면_503이고_ready가_빠진_이름을_말한다']),
+ ('하나만 비면 안 막는다', RC_AUT, 'bool(missing_auth_env(env))', 'len(missing_auth_env(env)) == 2', ['tests/presentation/api/test_auth.py::test_env가_비면_503이고_ready가_빠진_이름을_말한다']),
+ ('공백뿐인 값을 있는 것으로 친다', RC_AUT, '(env.get(name) or "").strip()', '(env.get(name) or "")', ['tests/presentation/api/test_auth.py::test_env가_비면_503이고_ready가_빠진_이름을_말한다']),
+ ('ready가 인증 값을 안 본다', RC_RRT, '_secrets(ctx), _api_auth(ctx), ', '_secrets(ctx), ', ['tests/presentation/api/test_auth.py::test_env가_비면_503이고_ready가_빠진_이름을_말한다']),
+ ('ready가 빠진 이름을 안 말한다', RC_RRT, 'f"env가 비어 있다 — {\', \'.join(missing)}. 그동안', 'f"env가 비어 있다. 그동안', ['tests/presentation/api/test_auth.py::test_env가_비면_503이고_ready가_빠진_이름을_말한다']),
+ ('401에 WWW-Authenticate가 없다', RC_AUT, 'status_code=401,\n                                headers={"WWW-Authenticate": \'Basic realm="ops-agent", charset="UTF-8"\'})', 'status_code=401)', ['tests/presentation/api/test_auth.py::test_등록된_모든_경로가_인증_없이는_401이고_두_경로만_200']),
+ ('==로 견준다', RC_AUT, 'secrets.compare_digest(given, self._expected)', 'given == self._expected', ['tests/presentation/api/test_auth.py::test_비교는_compare_digest로_한다']),
+ ('비밀번호만 맞으면 연다', RC_AUT, 'secrets.compare_digest(given, self._expected)', 'secrets.compare_digest(given.split(b":")[-1], self._expected.split(b":")[-1])', ['tests/presentation/api/test_auth.py::test_틀린_값은_모양이_어떻든_401이다']),
+ ('스킴을 안 본다', RC_AUT, 'if scheme.lower() != "basic":', 'if False:', ['tests/presentation/api/test_auth.py::test_틀린_값은_모양이_어떻든_401이다']),
+ ('base64가 깨지면 던진다', RC_AUT, 'except ValueError:', 'except KeyError:', ['tests/presentation/api/test_auth.py::test_틀린_값은_모양이_어떻든_401이다']),
+ ('스킴의 대소문자를 가린다', RC_AUT, 'if scheme.lower() != "basic":', 'if scheme != "Basic":', ['tests/presentation/api/test_auth.py::test_스킴의_대소문자와_한글_값도_된다']),
+ ('Origin을 안 본다', RC_AUT, 'if scope["method"] not in _READS and _from_elsewhere(headers):', 'if False:', ['tests/presentation/api/test_auth.py::test_남의_Origin으로_온_쓰기는_인증이_맞아도_403이다']),
+ ('POST의 Origin만 본다', RC_AUT, 'scope["method"] not in _READS', 'scope["method"] == "POST"', ['tests/presentation/api/test_auth.py::test_남의_Origin으로_온_쓰기는_인증이_맞아도_403이다']),
+ ('읽기의 Origin도 막는다', RC_AUT, 'scope["method"] not in _READS and ', '', ['tests/presentation/api/test_auth.py::test_읽기는_Origin을_안_본다']),
+ ('HEAD를 쓰기로 친다', RC_AUT, '_READS = frozenset({"GET", "HEAD"})', '_READS = frozenset({"GET"})', ['tests/presentation/api/test_auth.py::test_읽기는_Origin을_안_본다']),
+ ('Origin이 없어도 막는다', RC_AUT, '    if origin is None:\n        return False\n', '    if origin is None:\n        return True\n', ['tests/presentation/api/test_auth.py::test_같은_곳에서_온_쓰기는_지나간다']),
+ ('null Origin을 통과시킨다', RC_AUT, 'return not host or host', 'return bool(host) and host', ['tests/presentation/api/test_auth.py::test_남의_Origin으로_온_쓰기는_인증이_맞아도_403이다']),
+ ('X-Forwarded-Host를 안 본다', RC_AUT, ', *headers.get("x-forwarded-host", "").split(",")]', ']', ['tests/presentation/api/test_auth.py::test_같은_곳에서_온_쓰기는_지나간다']),
+ ('X-Forwarded-Host의 첫 이름만이 아니라 통째로 본다', RC_AUT, '*headers.get("x-forwarded-host", "").split(",")]', 'headers.get("x-forwarded-host", "")]', ['tests/presentation/api/test_auth.py::test_같은_곳에서_온_쓰기는_지나간다']),
+ ('기본 포트를 다른 곳으로 본다', RC_AUT, 'port = _DEFAULT_PORT.get(scheme, "")', 'port = ""', ['tests/presentation/api/test_auth.py::test_같은_곳에서_온_쓰기는_지나간다']),
+ ('앞이 같으면 같은 곳으로 본다', RC_AUT, 'not in {name.strip().lower().removesuffix(port) for name in ours}', 'and not any(n.strip() and host.startswith(n.strip().lower()) for n in ours)', ['tests/presentation/api/test_auth.py::test_남의_Origin으로_온_쓰기는_인증이_맞아도_403이다']),
+ ('인증을 Origin보다 먼저 본다', RC_AUT, 'if scope["method"] not in _READS and _from_elsewhere(headers):', 'if self._matches(headers.get("authorization", "")) and scope["method"] not in _READS and _from_elsewhere(headers):', ['tests/presentation/api/test_auth.py::test_남의_Origin은_인증이_없어도_403이고_로그인_창을_안_띄운다']),
+ ('웹소켓을 그냥 넘긴다', RC_AUT, 'if scope["type"] == "lifespan" or', 'if scope["type"] != "http" or', ['tests/presentation/api/test_auth.py::test_웹소켓은_인증_없이_앱에_안_닿는다']),
+ ('env 진단이 API 비밀번호를 보인다', RC_DEN, 'return {"vars": rows, ', 'return {"env": env, "vars": rows, ', ['tests/presentation/api/test_diag.py::test_진단_응답에_API_비밀번호가_없다']),
+]
+
+assert len(CASES) >= 1943, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

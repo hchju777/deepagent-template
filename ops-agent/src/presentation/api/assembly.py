@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from src.domain.base import Clock
+from src.presentation.api.auth import BasicAuth
 from src.presentation.api.context import ApiContext
 from src.presentation.api.jobs import JobRunner
 from src.presentation.api.paths import DIAG, OPS
@@ -43,6 +44,7 @@ def create_app(*, root: Path, env: dict[str, str], clock: Clock, build: dict[str
     app = FastAPI(title="ops-agent", version=build.get("commit") or "dev", lifespan=lifespan,
                   description="운영 리포트·메일·진단. 작업은 한 번에 하나(돌고 있으면 409). 스케줄은 이 안에서 돈다.")
     app.state.ctx = ctx
+    app.add_middleware(BasicAuth, env=env)
     app.include_router(root_router(ctx))
     app.include_router(ops_router(ctx), prefix=OPS)
     app.include_router(diag_router(ctx), prefix=DIAG)

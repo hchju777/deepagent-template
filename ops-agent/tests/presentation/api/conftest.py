@@ -72,6 +72,9 @@ ENV = {"LLM_BASE_URL": "https://gw-user:gw-secret@gw.example.com/v1",
        "MAIL_PASS_KEY": "mail-secret-5",
        "MAIL_USER_EMAIL": "sender@example.com",
        "REDIS_PASSWORD": "redis-secret-4"}
+# API 인증(`auth.py`)의 가짜 값. 비운 채 도는 시험은 `make_app(env={"OPS_API_USER": "", …})`로 덮는다.
+AUTH_ENV = {"OPS_API_USER": "fake-api-user", "OPS_API_PASSWORD": "fake-api-secret-9"}
+AUTH = (AUTH_ENV["OPS_API_USER"], AUTH_ENV["OPS_API_PASSWORD"])
 
 APP_JSON = {
     "timezone": "Asia/Seoul",
@@ -133,7 +136,7 @@ def fixed_clock():
 
 def make_app(root: Path, *, env: dict | None = None, clock=None, **kwargs):
     from src.presentation.api.assembly import create_app
-    return create_app(root=root, env=ENV if env is None else env, clock=clock or (lambda: NOW),
+    return create_app(root=root, env={**AUTH_ENV, **(ENV if env is None else env)}, clock=clock or (lambda: NOW),
                       build=kwargs.pop("build", {"commit": "abc1234", "built_at": "2026-10-30T08:00:00+09:00"}),
                       **kwargs)
 
@@ -144,14 +147,14 @@ def app(cli_root):
 
 
 @contextlib.asynccontextmanager
-async def serve(app, *, lifespan: bool = True):
+async def serve(app, *, lifespan: bool = True, auth=AUTH):
     """uvicorn이 하는 것처럼 lifespan(스케줄러)을 띄우고, 같은 이벤트 루프에서 요청한다 — 작업 실행기·스케줄러의 태스크가
     요청 사이에 살아 있어야 한다. `ASGITransport`는 lifespan을 안 돌리므로 여기서 직접 연다."""
     async with contextlib.AsyncExitStack() as stack:
         if lifespan:
             await stack.enter_async_context(app.router.lifespan_context(app))
         client = await stack.enter_async_context(
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api"))
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api", auth=auth))
         yield client
 
 

@@ -2882,3 +2882,14 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
   Docker 데몬에서 `COPY . /`로 빌드해 비밀·캐시·산출물(하위 폴더의 `__pycache__` 포함)이 하나도 안 들어가고 `src`·`config`는 전부 들어가는 것을 봤다.
 - 안 고친 것: `kafka.tail`의 `limit`에도 범위 검사가 없다. 0·음수면 메시지가 있어도 빈 목록이 성공으로 온다("끝에서 -1건만"으로 잘렸다고는 적힌다. 읽기량은 안 는다). 아주 크면 읽기 시간 상한까지 읽는다.
 - 테스트 먼저(RED → GREEN). 스윕 +9(1913) — 전체 1913개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
+
+#### 요청 C (12-30) ✅ — API 인증 (사람 요청 12-30)
+
+- 메일 발송·output 삭제·스케줄 정지를 아무나 부를 수 있었다. 요청·코드 확인은 [review-12a-4.md](review-12a-4.md), 배포에서 할 일은 [plan-alarm-api.md](plan-alarm-api.md).
+- `src/presentation/api/auth.py`(`BasicAuth` 미들웨어) 하나. 순서: `/health`·`/ready` 통과 → env가 비면 503 → 남의 Origin 403 → 인증 401. 등록 안 된 경로도 401이다(404가 아니라).
+- 아이디와 비밀번호는 한 덩어리로 `secrets.compare_digest` 한 번. `WWW-Authenticate`는 `Basic realm="ops-agent", charset="UTF-8"` — RFC 7617이 realm을 요구한다.
+- Origin은 Host나 X-Forwarded-Host 어느 하나와 같으면 통과. `null`·빈 값은 남의 것이다. 기본 포트(`:80`·`:443`)는 떼고 견준다.
+- `/ready`에 `api_auth` 칸. `.env.example`에 이름 둘(값 없음) — config가 참조하지 않는 이름이라 그 파일을 보는 시험이 이 둘을 따로 안다. 그 시험이 값이 비었는지도 본다.
+- 실제 소비자 확인: 진짜 uvicorn에 curl로(값 있음·없음), Chromium으로. 로그인한 브라우저에서 **남의 페이지의 폼**이 정지를 보내면 인증이 실려 오고(그래서 Origin을 본다) 403이다. 같은 곳의
+  POST는 200. uvicorn 로그에 값이 없다. FastAPI 0.115.0에서도 통과.
+- 테스트 먼저(RED → GREEN). 스윕 +30(1943).

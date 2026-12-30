@@ -15,6 +15,7 @@ from src.boot import validate_boot
 from src.config.loader import ConfigError, load_scenarios
 from src.config.schema_report import ReportScenario, ReportScope, SourceSpec, WindowSpec
 from src.domain.ports import MAX_FIND_LIMIT
+from src.presentation.api.auth import AUTH_ENV
 
 
 def scenario(**overrides) -> dict:
@@ -241,12 +242,15 @@ def test_env_참조와_env_example이_어긋나지_않는다():
         # **템플릿 리포의 문서가 낡았는지** 보는 검사라, 없으면 볼 것이 없다.
         pytest.skip(".env.example이 없다 — 템플릿 리포에서만 도는 검사다")
 
-    documented = set(dotenv_values(REPO / ".env.example"))
-    referenced = env_references(CONFIG)
+    values = dotenv_values(REPO / ".env.example")
+    assert not any(values.values()), "이 파일은 이름만 적는다 — 값은 .env에"
+    documented = set(values)
+    # API 인증 둘은 config가 참조하지 않는다 — 앱이 직접 읽는다(`presentation/api/auth.py`).
+    referenced = env_references(CONFIG) | set(AUTH_ENV)
     assert referenced - documented == set(), \
-        f"config가 참조하는데 .env.example에 없다 — {sorted(referenced - documented)}"
+        f"쓰는데 .env.example에 없다 — {sorted(referenced - documented)}"
     assert documented - referenced == set(), \
-        f".env.example에 있는데 config가 안 쓴다 — {sorted(documented - referenced)}"
+        f".env.example에 있는데 아무도 안 쓴다 — {sorted(documented - referenced)}"
 
 
 def test_시나리오_파일이_리포에_들어_있다():

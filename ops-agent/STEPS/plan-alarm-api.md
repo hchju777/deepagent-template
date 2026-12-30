@@ -13,7 +13,7 @@
 **최종 형태**
 
 - 컨테이너는 uvicorn API 하나다. CMD에 `schedule` 명령이 없고, 스케줄은 앱 안에서 돈다.
-- replica 1, 포트 9510, 인증 없음. **uvicorn 워커도 하나다**(`--workers`를 주지 않는다) — 작업 기록·일시정지·
+- replica 1, 포트 9510, 인증은 HTTP Basic(요청 C, 아래 "API 인증"). **uvicorn 워커도 하나다**(`--workers`를 주지 않는다) — 작업 기록·일시정지·
   스케줄러가 프로세스 메모리에 있으므로, 워커가 둘이면 스케줄이 두 번 돌고 `/jobs`가 요청마다 다른 것을 보인다.
 - **Dockerfile은 이 리포에 쓰지 않는다.** 사내 리포 루트에 사내 Dockerfile이 이미 있다(베이스 이미지,
   `INSTALL_HOME`, `WORKDIR`, 베이스 이미지의 시작 래퍼). 바꿀 것은 아래 "사내 Dockerfile에 적용할 것"으로만 남긴다.
@@ -43,9 +43,18 @@ docker build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" \
              --build-arg BUILD_TIME="$(date -Iseconds)" ...
 ```
 
+**API 인증**(요청 C): `/health`·`/ready`만 열려 있고 나머지(문서, `/output` 포함)는 전부 HTTP Basic이다.
+- 컨테이너 환경 변수 `OPS_API_USER`·`OPS_API_PASSWORD`를 넣는다(Dockerfile에 적지 않는다). 하나라도 비면 `/health`·`/ready`를 뺀 모든 경로가 503이고,
+  `/ready`도 503으로 빠진 이름을 말한다. 스케줄 발송은 계속된다.
+- **살아 있는지 보는 검사(liveness)는 `/health`로.** `/ready`로 걸면 이름 하나를 빠뜨린 날 컨테이너가 계속 다시 떠서 스케줄까지 멈춘다.
+- 스크립트는 `curl -u "$OPS_API_USER:$OPS_API_PASSWORD" …`. 브라우저는 로그인 창이 뜬다.
+- 쓰기 요청(GET·HEAD가 아닌 것)은 Origin이 Host나 X-Forwarded-Host와 같아야 한다. 프록시를 거친다면 프록시가 **바깥 이름을 포트까지** 둘 중 하나로 넘겨야
+  한다. 포트를 떼면(nginx의 `$host`) 기본 포트가 아닌 주소에서 Swagger의 POST가 403이다.
+- Basic은 비밀번호를 암호화하지 않는다. 앱은 HTTP로 듣고 있으므로 TLS는 앞단이 맡는다.
+
 **`.dockerignore`**(요청 B)가 `.env`·`.git`·`.venv`·`output`과 캐시를 이미지에서 뺀다. 빌드 컨텍스트가 `src/`·`config/`가 있는 폴더일 때 듣는다.
 `COPY`로 `.env`를 이미지에 굽고 있었다면 이제 안 들어간다 — 값을 **컨테이너의 환경 변수로** 넣어야 한다. 앱은 `.env`가 없으면 환경 변수만
-읽고, 빠진 이름은 `/ready`와 `/diag/env`가 말한다.
+읽고, 빠진 이름은 `/ready`와 `/diag/env`가 말한다(`/diag/env`는 인증이 필요하다).
 
 ## 리포에서 확인한 것
 

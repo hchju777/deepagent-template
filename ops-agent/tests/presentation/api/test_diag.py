@@ -19,18 +19,18 @@ from src.presentation.api.diag_net import (connect_steps, host_port, parse_exten
                                            probe_once, trace)
 from src.presentation.api.diag_sites import seen_ip
 
-from tests.presentation.api.conftest import APP_JSON, ENV, make_app, write_config
+from tests.presentation.api.conftest import APP_JSON, AUTH, ENV, make_app, write_config
 
 SECRETS = [v for k, v in ENV.items() if "SECRET" in v.upper() or k.endswith(("KEY", "PASSWORD"))]
 
 
 def assert_no_secret(text: str):
-    for secret in (*SECRETS, "gw-secret"):
+    for secret in (*SECRETS, *AUTH, "gw-secret"):
         assert secret not in text, f"비밀이 응답에 나갔다 — {secret}"
 
 
 async def call(app, method, path, body=None):
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api", auth=AUTH) as c:
         if method == "GET":
             return await c.get(path)
         return await c.post(path, params=body)
@@ -397,3 +397,24 @@ async def test_llm_raw는_4xx도_원문_그대로(cli_root):
         lambda request: httpx.Response(401, text="invalid token")))
     body = (await call(app, "POST", f"{DIAG}/llm/raw")).json()
     assert (body["ok"], body["status"], body["body"]) == (False, 401, "invalid token")
+
+
+# ── 어느 진단도 API의 아이디·비밀번호를 안 보인다 ────────────────────────
+
+async def test_진단_응답에_API_비밀번호가_없다(cli_root, monkeypatch):
+    """진단 경로를 하나씩 다 부른다 — 새 경로가 생기면 여기에도 자동으로 들어온다."""
+    async def fake_steps(url, *, verify, timeout):
+        return []
+    monkeypatch.setattr("src.presentation.api.routes_diag.connect_steps", fake_steps)
+    app = make_app(cli_root, site_probes=FakeProbes(), trace_probe=lambda addr, port, ttl, timeout: {
+        "kind": "reached", "addr": addr, "ms": 1.0},
+        llm_transport=httpx.MockTransport(lambda request: httpx.Response(200, text=str(dict(request.headers)))))
+    needed = {f"{DIAG}/llm/ask": {"prompt": "핑"}, f"{DIAG}/llm/raw": {"prompt": "핑"}, f"{DIAG}/net/trace": {"target": "mail"}}
+    paths = [(method.upper(), path) for path, item in app.openapi()["paths"].items() if path.startswith(DIAG)
+             for method in item]
+    assert len(paths) >= 10
+    for method, path in paths:
+        response = await call(app, method, path, needed.get(path))
+        assert response.status_code == 200, (path, response.text)
+        for value in AUTH:
+            assert value not in response.text + str(response.headers), path

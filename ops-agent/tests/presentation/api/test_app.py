@@ -16,7 +16,11 @@ from src.presentation.api.jobs import REPO_ROOT
 
 DUMMY_ENV = {"LLM_BASE_URL": "https://gw.example.com/v1", "LLM_PASS_KEY": "p", "LLM_CLIENT_KEY": "c",
              "MAIL_AGENT_ID": "a", "MAIL_CLIENT_KEY": "mc", "MAIL_PASS_KEY": "mp", "MAIL_USER_EMAIL": "sender@example.com",
+             "OPS_API_USER": "fake-api-user", "OPS_API_PASSWORD": "fake-api-secret-9",
              "BUILD_COMMIT": "deadbee", "BUILD_TIME": "2026-10-30T08:00:00+09:00"}
+
+
+AUTH = (DUMMY_ENV["OPS_API_USER"], DUMMY_ENV["OPS_API_PASSWORD"])
 
 
 def test_uvicorn이_찾는_이름이_있다():
@@ -37,10 +41,12 @@ def _free_port() -> int:
 def served(tmp_path):
     port = _free_port()
     env = {**os.environ, **DUMMY_ENV, "PYTHONPATH": str(REPO_ROOT)}
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "src.presentation.api.app:app", "--host", "127.0.0.1",
-         "--port", str(port)],
-        cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log = tmp_path / "uvicorn.log"
+    with open(log, "wb") as sink:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "src.presentation.api.app:app", "--host", "127.0.0.1",
+             "--port", str(port)],
+            cwd=tmp_path, env=env, stdout=sink, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
     try:
         deadline = time.monotonic() + 30
@@ -51,10 +57,9 @@ def served(tmp_path):
             except httpx.HTTPError:
                 pass
             if proc.poll() is not None or time.monotonic() > deadline:
-                out = proc.stdout.read().decode("utf-8", "replace") if proc.poll() is not None else ""
-                pytest.fail(f"uvicorn이 안 떴다 — {out}")
+                pytest.fail(f"uvicorn이 안 떴다 — {log.read_text(encoding='utf-8', errors='replace')}")
             time.sleep(0.2)
-        yield base
+        yield base, log
     finally:
         proc.terminate()
         try:
@@ -65,24 +70,40 @@ def served(tmp_path):
 
 
 def test_uvicorn으로_떠서_진짜_CLI를_부른다(served):
-    version = httpx.get(f"{served}/version").json()
-    assert version["commit"] == "deadbee"
-    assert any(s["name"] == "daily-alarm" for s in version["scenarios"])
+    served, log = served
+    # 인증 없이 열리는 것은 /health·/ready뿐이다. 남의 페이지에서 온 쓰기는 인증이 맞아도 막는다.
+    assert httpx.get(f"{served}/health").status_code == 200
     ready = httpx.get(f"{served}/ready")
     assert ready.status_code == 200, ready.text
+    pause = f"{served}/internal/v1/ops/schedule/pause"
+    for refused in (httpx.get(f"{served}/version"), httpx.get(f"{served}/docs"), httpx.post(pause),
+                    httpx.get(f"{served}/version", auth=(AUTH[0], "wrong"))):
+        assert refused.status_code == 401 and refused.headers["www-authenticate"].startswith("Basic")
+    assert httpx.post(pause, auth=AUTH, headers={"Origin": "http://evil.example"}).status_code == 403
 
-    response = httpx.post(f"{served}/internal/v1/ops/schedule/list", params={"wait_s": 50}, timeout=60)
+    with httpx.Client(auth=AUTH, headers={"Origin": served}) as c:
+        _runs_real_cli(c, served)
+    said = log.read_text(encoding="utf-8", errors="replace")
+    assert "401" in said and not [value for value in AUTH if value in said]
+
+
+def _runs_real_cli(client, served):
+    version = client.get(f"{served}/version").json()
+    assert version["commit"] == "deadbee"
+    assert any(s["name"] == "daily-alarm" for s in version["scenarios"])
+
+    response = client.post(f"{served}/internal/v1/ops/schedule/list", params={"wait_s": 50}, timeout=60)
     job = response.json()
     assert response.status_code == 200, job
     assert job["status"] == "ok", job["stderr"]
     assert job["command"].endswith("-u -m src schedule --list")
     assert "daily-alarm" in job["stdout"]
 
-    listed = httpx.get(f"{served}/internal/v1/ops/jobs").json()
+    listed = client.get(f"{served}/internal/v1/ops/jobs").json()
     assert listed["jobs"][0]["id"] == job["id"]
 
     # lifespan이 스케줄러를 띄웠다 — 컨테이너에 schedule 명령이 따로 없어도 리포트가 돈다.
-    schedule = httpx.get(f"{served}/internal/v1/ops/schedule").json()
+    schedule = client.get(f"{served}/internal/v1/ops/schedule").json()
     assert schedule["running"] is True and schedule["error"] is None
     row = next(r for r in schedule["scenarios"] if r["name"] == "daily-alarm")
     assert row["on"] is True and row["next_run"]

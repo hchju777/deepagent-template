@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from src.config.envresolve import resolve_env
 from src.config.loader import ConfigError, load_registry, load_scenarios
+from src.presentation.api.auth import missing_auth_env
 from src.presentation.api.context import ApiContext
 
 
@@ -17,9 +18,9 @@ def root_router(ctx: ApiContext) -> APIRouter:
     async def health():
         return {"status": "ok"}
 
-    @router.get("/ready", summary="설정·비밀 키·스케줄러 — 하나라도 아니면 503")
+    @router.get("/ready", summary="설정·비밀 키·API 인증 값·스케줄러 — 하나라도 아니면 503")
     async def ready():
-        checks = [_config(ctx), _secrets(ctx), _scheduler(ctx)]
+        checks = [_config(ctx), _secrets(ctx), _api_auth(ctx), _scheduler(ctx)]
         ok = all(check["ok"] for check in checks)
         return JSONResponse({"ready": ok, "checks": checks}, status_code=200 if ok else 503)
 
@@ -57,6 +58,14 @@ def _secrets(ctx: ApiContext) -> dict:
     if missing:
         return {"name": "secrets", "ok": False, "detail": f"env가 비어 있다 — {', '.join(sorted(missing))}"}
     return {"name": "secrets", "ok": True, "detail": "app.json·시나리오가 참조하는 env가 다 있다"}
+
+
+def _api_auth(ctx: ApiContext) -> dict:
+    """config가 참조하는 이름이 아니라 `_secrets`에 안 걸린다. 비면 이 둘(`/health`·`/ready`)을 뺀 모든 경로가 503이다."""
+    missing = missing_auth_env(ctx.env)
+    if missing:
+        return {"name": "api_auth", "ok": False, "detail": f"env가 비어 있다 — {', '.join(missing)}. 그동안 다른 경로는 503이고 스케줄은 돈다"}
+    return {"name": "api_auth", "ok": True, "detail": "API 인증 값이 있다"}
 
 
 def _scheduler(ctx: ApiContext) -> dict:

@@ -147,7 +147,7 @@ async def test_ready는_설정_비밀_스케줄러를_본다(client):
     response = await client.get("/ready")
     assert response.status_code == 200, response.text
     checks = {c["name"]: c for c in response.json()["checks"]}
-    assert set(checks) == {"config", "secrets", "scheduler"}
+    assert set(checks) == {"config", "secrets", "api_auth", "scheduler"}
     assert all(c["ok"] for c in checks.values())
 
 
