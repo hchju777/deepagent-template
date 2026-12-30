@@ -15,9 +15,10 @@ from src.presentation.api.mail_view import recipients_view
 from src.presentation.api.models import (WAIT_MAX_S, CleanupRequest, MailSendRequest, MailTestRequest,
                                          ReportAggregateRequest, ReportResendRequest, ReportRunRequest,
                                          ScenarioQuery, ScheduleListRequest, Wait)
-from src.presentation.api.sent import ledger_view, pick_scenario, report_day, today_status
+from src.presentation.api.sent import (blocked_by, ledger_view, mail_outcome, pick_scenario, report_day,
+                                       today_status)
 from src.report import ledger, retention
-from src.report.publish import report_path, subject_for_day
+from src.report.publish import UNRECORDED, report_path, subject_for_day
 
 
 async def start(ctx: ApiContext, argv: list[str], *, timeout_s: float, wait_s: float,
@@ -138,9 +139,9 @@ def ops_router(ctx: ApiContext) -> APIRouter:
             picked, _ = pick_scenario(ctx.config_root, req.scenario)
             if picked is not None:
                 name, scenario = picked
-                record = ledger_view(ctx.output_dir(), name, report_day(scenario, req.today or ctx.clock().date()))
-                if record is not None:
-                    return JSONResponse({"detail": "이미 보냈다 — force로 덮어쓴다", "ledger": record}, status_code=409)
+                blocked = blocked_by(ctx.output_dir(), name, report_day(scenario, req.today or ctx.clock().date()))
+                if blocked is not None:
+                    return JSONResponse(blocked, status_code=409)
         job_id = ctx.runner.new_id()
         argv = ["report", "run", *_scenario_today(req)]
         if req.dry_run:
@@ -170,25 +171,32 @@ def ops_router(ctx: ApiContext) -> APIRouter:
         if not mail.enabled:
             # 꺼져 있으면 `mail send`가 건너뛰고도 0으로 끝난다 — 그걸 발송으로 알고 장부를 쓰면 안 된다.
             return JSONResponse({"detail": "mail.enabled=false — 보내지 않는다"}, status_code=409)
-        record = ledger_view(output_dir, name, req.date)
-        if record is not None and not req.force:
-            return JSONResponse({"detail": "이미 보냈다 — force로 덮어쓴다", "ledger": record}, status_code=409)
         subject = subject_for_day(scenario, req.date)
-        full_subject = f"{mail.subject_prefix} {subject}".strip() if mail.subject_prefix else subject
+        job_id = ctx.runner.new_id()
+        # `mail send`에는 장부가 없다 — 그날 HTML을 보낸 것은 이 경로가 안다. 발행(`publish`)과 같은 함수로 잡고 적는다.
+        claim = ledger.claim(output_dir, ledger.SentRecord(
+            scenario=name, day=req.date, sent_at=ctx.clock(),
+            subject=f"{mail.subject_prefix} {subject}".strip() if mail.subject_prefix else subject,
+            recipients=len(mail.recipients), trigger="manual", job_id=job_id), force=req.force)
+        if isinstance(claim, ledger.Refused):
+            if claim.problem is None:
+                return JSONResponse(blocked_by(output_dir, name, req.date), status_code=409)
+            return JSONResponse({"detail": f"장부를 못 써서 메일을 안 보냈다 — {claim.problem}"}, status_code=500)
 
-        def write_ledger(job: Job) -> None:
-            # `mail send`에는 장부가 없다 — 그날 HTML을 보낸 것은 이 경로가 안다. 끝난 뒤(202로 먼저 돌아갔어도) 쓴다.
-            if job.status != "ok":
-                return
-            problem = ledger.write(output_dir, ledger.SentRecord(
-                scenario=name, day=req.date, sent_at=ctx.clock(), subject=full_subject,
-                recipients=len(mail.recipients), trigger="manual", job_id=job.id))
+        def record_outcome(job: Job) -> None:
+            # 끝난 뒤(202로 먼저 돌아갔어도) 적는다.
+            outcome = mail_outcome(job)
+            problem = ledger.settle(claim, outcome, at=ctx.clock())
             if problem:
                 job.status = "failed"
-                job.stderr += f"\n[작업 실행기] 메일은 나갔는데 장부를 못 썼다 — {problem}"
+                job.stderr += f"\n[작업 실행기] {UNRECORDED[outcome]} — {problem}"
 
         argv = ["mail", "send", f"--file={html}", f"--subject={subject}"]
-        return await start(ctx, argv, timeout_s=SHORT_S, wait_s=req.wait_s, on_done=write_ledger)
+        job, busy = ctx.runner.submit(argv, timeout_s=SHORT_S, job_id=job_id, on_done=record_outcome)
+        if busy is not None:
+            # 띄우지 못했다 — 놓지 않으면 아무도 안 보내는데 그날이 잡혀 있다.
+            ledger.settle(claim, "not_sent", at=ctx.clock())
+        return await respond(ctx, job, busy, wait_s=req.wait_s)
 
     @router.get("/report/sent", tags=["리포트"], summary="발송 장부 — 기준일 최근 순")
     async def report_sent():

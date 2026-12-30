@@ -17,8 +17,8 @@ data: {"result": {"statusUpdate": {"status": {"state": "TASK_STATE_COMPLETED"}}}
 ## 다시 보내지 않는다
 
 상대에 중복 제거가 없다. 같은 `messageId`로 다시 보내도 두 통이 가고, 응답을 하나도 못 받고 끊긴 메일이 실제로 도착한 적이
-있다. 그래서 실패를 읽는 사람이 "다시 보내도 되는가"를 알아야 한다. `MAYBE_SENT`가 붙은 실패는 받은 편지함을 먼저 봐야 하고,
-안 붙은 실패는 안 나간 것이 확실하다. 기준은 **요청 본문을 소켓에 쓰기 시작했는가**와 상대가 마지막으로 말한 상태다.
+있다. 그래서 실패를 읽는 쪽이 "다시 보내도 되는가"를 알아야 한다. `maybe_sent`인 실패(사유 끝에 `MAYBE_SENT`)는 받은 편지함을
+먼저 봐야 하고, 아닌 실패는 안 나간 것이 확실하다. 기준은 **요청 본문을 소켓에 쓰기 시작했는가**와 상대가 마지막으로 말한 상태다.
 """
 import asyncio
 import json
@@ -29,11 +29,9 @@ from uuid import uuid4
 
 from src.config.schema_mail import MailConfig
 from src.domain.base import Clock
-from src.domain.mail import MailPort, MailResult
+from src.domain.mail import MAYBE_SENT, MailPort, MailResult
 from src.infrastructure.llm_pacing import next_access_text
 from src.infrastructure.tls import verify_arg
-
-MAYBE_SENT = "메일이 나갔을 수 있다. 받은 편지함 확인"
 
 _COMPLETED = "TASK_STATE_COMPLETED"
 # 상대가 "안 했다"고 말한 끝. 취소(CANCELED)는 도구를 부른 뒤일 수 있어 여기 없다.
@@ -150,6 +148,10 @@ class AgentMailSender(MailPort):
         self._cfg = cfg
         self._clock = clock
 
+    @property
+    def recipients(self) -> list[str]:
+        return list(self._cfg.recipients) if self._cfg.enabled else []
+
     def describe(self) -> str:
         return self._cfg.describe()
 
@@ -174,8 +176,8 @@ class AgentMailSender(MailPort):
             broke = f"{self._cfg.timeout_s:g}초 안에 안 끝났다"
         except Exception as exc:                                   # noqa: BLE001
             broke = f"{type(exc).__name__}: {exc}"
-        problem = trip.problem(broke)
-        return MailResult(status="error" if problem else "sent", sent_at=self._clock(),
+        problem, maybe_sent = trip.problem(broke)
+        return MailResult(status="error" if problem else "sent", maybe_sent=maybe_sent, sent_at=self._clock(),
                           recipients=list(self._cfg.recipients), subject=subject,
                           error=" ".join(problem.split()) if problem else None, response=trip.heard())
 
@@ -214,9 +216,9 @@ async def _lines(response):
         yield tail
 
 
-def _maybe(reason: str) -> str:
+def _maybe(reason: str) -> tuple[str, bool]:
     short = reason if len(reason) <= _MAYBE_REASON_MAX else reason[:_MAYBE_REASON_MAX] + "…"
-    return f"{short} — {MAYBE_SENT}"
+    return f"{short} — {MAYBE_SENT}", True
 
 
 def _loads(raw: bytes) -> Any:
@@ -273,25 +275,25 @@ class _Trip:
         answer = self.answer if len(self.answer) <= _ANSWER_MAX else self.answer[:_ANSWER_MAX] + "…"
         return {"task_id": self.task_id, "state": self.state, "answer": answer}
 
-    def problem(self, broke: str | None) -> str | None:
-        """안 보내졌거나 모르면 사유, 완료면 None. `broke`는 스트림이 도중에 끝난 까닭."""
+    def problem(self, broke: str | None) -> tuple[str | None, bool]:
+        """(사유, 나갔을 수 있는가) — 완료면 (None, False). `broke`는 스트림이 도중에 끝난 까닭."""
         if not self.asked:
-            return f"보내기 전에 실패 — {broke}"
+            return f"보내기 전에 실패 — {broke}", False
         body = " ".join(self.rest.decode("utf-8", errors="replace").split())[:_REASON_MAX]
         if self.http not in (None, 200):
             when = next_access_text(_loads(self.rest)) if self.http == 429 else None
             reason = " — ".join(filter(None, (f"HTTP {self.http}", when and f"다음 가능 시각 {when}", body)))
             # 3xx·4xx는 처리하지 않겠다는 답이다. 5xx는 게이트웨이가 뒤를 기다리다 낸 것일 수 있고, 다른 2xx는 받았다는 뜻이다.
-            return reason if 300 <= self.http < 500 else _maybe(reason)
+            return (reason, False) if 300 <= self.http < 500 else _maybe(reason)
         if not self.accepted and self.refusal is None:
             self.take(_loads(self.rest))                           # 요청 자체의 오류는 SSE가 아니라 JSON 한 덩어리로 오기도 한다
         if self.refusal is not None:
             reason = f"JSON-RPC 오류 {_dig(self.refusal, 'code')}: {str(_dig(self.refusal, 'message') or self.refusal)[:_REASON_MAX]}"
-            return _maybe(reason) if self.accepted else reason
+            return _maybe(reason) if self.accepted else (reason, False)
         if self.state == _COMPLETED:
-            return None
+            return None, False
         if self.state in _NOT_DONE:
-            return f"{self.state} — {(self.said or self.answer or '사유를 안 줬다')[:_REASON_MAX]}"
+            return f"{self.state} — {(self.said or self.answer or '사유를 안 줬다')[:_REASON_MAX]}", False
         reason = " — ".join(filter(None, (broke or "최종 상태 없이 끝났다", f"마지막 상태 {self.state or '없음'}",
                                           (self.said or self.answer)[:_REASON_MAX] if self.accepted else body)))
         return _maybe(reason)

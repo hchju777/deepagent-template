@@ -184,3 +184,17 @@ def test_나갔을_수_있는_실패는_결과와_stderr와_종료_코드로_드
     captured = capsys.readouterr()
     assert "나갔을 수 있다" in json.loads(captured.out)["error"]
     assert "나갔을 수 있다" in captured.err.rstrip().splitlines()[-1]          # 스케줄러가 알림의 실패 이유로 읽는 줄
+
+
+def test_발송이_던져도_나갔을_수_있다고_stderr에_남긴다(mail_config, monkeypatch, capsys):
+    """`report/resend`는 이 명령을 하위 프로세스로 띄우고 stderr의 상수로 장부를 정한다 — 추적만 찍고 죽으면 안 나간 것으로 읽는다."""
+    from src.domain.mail import MAYBE_SENT
+    from src.infrastructure.mail_agent import AgentMailSender
+
+    async def boom(self, subject, body):
+        raise RuntimeError("예상 밖")
+    monkeypatch.setattr(AgentMailSender, "send", boom)
+    assert run(mail_config, monkeypatch=monkeypatch) == 1
+    captured = capsys.readouterr()
+    assert MAYBE_SENT in captured.err and "RuntimeError" in captured.err
+    assert json.loads(captured.out)["maybe_sent"] is True

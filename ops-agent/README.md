@@ -433,7 +433,8 @@ python -m src schedule              # 스케줄대로 계속 돈다 (상주 프�
 직접 만든 PNG인지는 [9d단계 문서](STEPS/step-09d-chart.md).
 LLM이 숫자를 만들지 못하게 어떻게 막는지는 [9e단계 문서](STEPS/step-09e-comment.md).
 왜 파일을 메일보다 먼저 쓰고 종료 코드로 실패를 말하는지는
-[9f단계 문서](STEPS/step-09f-run.md).
+[9f단계 문서](STEPS/step-09f-run.md). 같은 날 리포트가 두 통 가지 않게 하는 발송
+장부와 그 상태(`claimed`·`sent`·`unknown`)는 [8단계 문서](STEPS/step-08-mail.md).
 
 자세한 것은 [3b단계 문서](STEPS/step-03b-adapters.md).
 

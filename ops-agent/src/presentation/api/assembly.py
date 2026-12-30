@@ -23,13 +23,14 @@ from src.schedule.runner import wait_or_stop
 
 def create_app(*, root: Path, env: dict[str, str], clock: Clock, build: dict[str, str],
                runner: JobRunner | None = None, python: str = sys.executable, site_probes=None,
-               trace_probe=None, llm_transport=None, sleeper=None) -> FastAPI:
-    """`sleeper`는 스케줄러가 다음 시각까지 자는 함수 — 테스트가 가짜 시계와 함께 넣는다."""
+               trace_probe=None, llm_transport=None, sleeper=None, watch_sleeper=None) -> FastAPI:
+    """`sleeper`는 스케줄러가 다음 시각까지, `watch_sleeper`는 5분마다 보는 쪽이 자는 함수 — 테스트가 가짜 시계와 함께 넣는다."""
     runner = runner or JobRunner(root=root, clock=clock, python=python)
     ctx = ApiContext(root=root, env=env, clock=clock, build=build, started_at=clock(), runner=runner,
-                     site_probes=site_probes, trace_probe=trace_probe, llm_transport=llm_transport,
-                     scheduler=ApiScheduler(config_root=root / "config", runner=runner, clock=clock, env=env,
-                                            sleeper=sleeper or wait_or_stop))
+                     site_probes=site_probes, trace_probe=trace_probe, llm_transport=llm_transport)
+    ctx.scheduler = ApiScheduler(config_root=ctx.config_root, runner=runner, clock=clock, env=env,
+                                 output_dir=ctx.output_dir, sleeper=sleeper or wait_or_stop,
+                                 watch_sleeper=watch_sleeper or wait_or_stop)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):

@@ -4455,13 +4455,13 @@ CASES += [
  ('메일 실패 사유가 여러 줄로 나온다', MAG, 'error=" ".join(problem.split()) if problem else None', 'error=problem', ['tests/infrastructure/test_mail_agent.py::test_사유는_한_줄이다']),
  ('연결 실패인 메일도 나갔을 수 있다고 한다', MAG, '        self.asked = False ', '        self.asked = True ', ['tests/infrastructure/test_mail_agent.py::test_연결_실패는_나갔을_수_있다고_안_한다', 'tests/infrastructure/test_mail_agent.py::test_TLS_악수에서_시간이_다_가면_안_나간_것이다', 'tests/infrastructure/test_mail_agent.py::test_trust_env_proxy가_이_커넥션의_프록시를_정한다']),
  ('응답 전에 끊긴 메일을 안 나간 것으로 단정한다', MAG, '    trip.asked = True\n', '', ['tests/infrastructure/test_mail_agent.py::test_응답_전에_끊겨도_나갔을_수_있다고_한다', 'tests/infrastructure/test_mail_agent.py::test_접수_뒤에_끊기면_나갔을_수_있다고_한다']),
- ('메일의 HTTP 4xx도 나갔을 수 있다고 한다', MAG, 'return reason if 300 <= self.http < 500 else _maybe(reason)', 'return _maybe(reason)', ['tests/infrastructure/test_mail_agent.py::test_401은_error이고_키를_안_담는다', 'tests/infrastructure/test_mail_agent.py::test_429는_다음_시각을_UTC로_담고_다시_안_보낸다']),
+ ('메일의 HTTP 4xx도 나갔을 수 있다고 한다', MAG, 'return (reason, False) if 300 <= self.http < 500 else _maybe(reason)', 'return _maybe(reason)', ['tests/infrastructure/test_mail_agent.py::test_401은_error이고_키를_안_담는다', 'tests/infrastructure/test_mail_agent.py::test_429는_다음_시각을_UTC로_담고_다시_안_보낸다']),
  ('메일의 HTTP 5xx를 안 나간 것으로 단정한다', MAG, '300 <= self.http < 500', '300 <= self.http < 600', ['tests/infrastructure/test_mail_agent.py::test_504는_나갔을_수_있다고_한다']),
  ('200이 아닌 2xx 메일을 안 나간 것으로 단정한다', MAG, '300 <= self.http < 500', '200 <= self.http < 500', ['tests/infrastructure/test_mail_agent.py::test_200이_아닌_2xx도_sent가_아니다']),
  ('메일의 HTTP 상태를 본문을 다 읽은 뒤에 적는다', MAG, '                trip.http = response.status_code\n', '', ['tests/infrastructure/test_mail_agent.py::test_4xx의_본문이_안_끝나도_상태_코드로_판정한다']),
  ('메일 429의 다음 시각을 안 담는다', MAG, 'when and f"다음 가능 시각 {when}"', 'None', ['tests/infrastructure/test_mail_agent.py::test_429는_다음_시각을_UTC로_담고_다시_안_보낸다', 'tests/infrastructure/test_mail_agent.py::test_429의_시각에_시간대가_없으면_UTC로_읽는다']),
- ('접수 전 JSON-RPC 오류도 나갔을 수 있다고 한다', MAG, 'return _maybe(reason) if self.accepted else reason', 'return _maybe(reason)', ['tests/infrastructure/test_mail_agent.py::test_접수_전_JSON_RPC_오류는_안_나간_것이다']),
- ('접수 뒤의 JSON-RPC 오류를 안 나간 것으로 단정한다', MAG, 'return _maybe(reason) if self.accepted else reason', 'return reason', ['tests/infrastructure/test_mail_agent.py::test_접수_뒤의_JSON_RPC_오류는_나갔을_수_있다고_한다']),
+ ('접수 전 JSON-RPC 오류도 나갔을 수 있다고 한다', MAG, 'return _maybe(reason) if self.accepted else (reason, False)', 'return _maybe(reason)', ['tests/infrastructure/test_mail_agent.py::test_접수_전_JSON_RPC_오류는_안_나간_것이다']),
+ ('접수 뒤의 JSON-RPC 오류를 안 나간 것으로 단정한다', MAG, 'return _maybe(reason) if self.accepted else (reason, False)', 'return reason, False', ['tests/infrastructure/test_mail_agent.py::test_접수_뒤의_JSON_RPC_오류는_나갔을_수_있다고_한다']),
  ('SSE로 안 온 JSON-RPC 오류를 못 읽는다', MAG, '            self.take(_loads(self.rest)) ', '            pass ', ['tests/infrastructure/test_mail_agent.py::test_접수_전_JSON_RPC_오류는_안_나간_것이다']),
  ('긴 사유가 알림의 한 줄에서 붙임말을 밀어낸다', MAG, '_MAYBE_REASON_MAX = 240\n', '_MAYBE_REASON_MAX = 4000\n', ['tests/infrastructure/test_mail_agent.py::test_사유가_길어도_나갔을_수_있다가_알림의_한_줄_안에_남는다']),
  ('메일 답의 글을 결과에 안 남긴다', MAG, '"state": self.state, "answer": answer}', '"state": self.state}', ['tests/infrastructure/test_mail_agent.py::test_완료면_sent이고_답과_작업_번호를_남긴다']),
@@ -4480,7 +4480,97 @@ CASES += [
  ('nextAccessTime이 빈 날짜면 메일 발송이 던진다', PC, '    except OverflowError: ', '    except ZeroDivisionError: ', ['tests/infrastructure/test_llm_pacing.py::test_nextAccessTime을_사람이_읽을_UTC로_말한다']),
  ('모르는 모양의 nextAccessTime을 버린다', PC, 'UTC" if when else str(raw)\n', 'UTC" if when else None\n', ['tests/infrastructure/test_llm_pacing.py::test_nextAccessTime을_사람이_읽을_UTC로_말한다']),
 ]
-assert len(CASES) >= 1827, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 메일 ④ — 빈 리포트를 안 보내고, 장부를 보내기 직전에 잡아 결과대로 적고, 끝나지 않은 날을 5분마다 찾는다 ──
+M4_LGR = ROOT / "src/report/ledger.py"
+M4_DOM = ROOT / "src/domain/mail.py"
+M4_PUB = ROOT / "src/report/publish.py"
+M4_MAIN = ROOT / "src/__main__.py"
+M4_SNT = ROOT / "src/presentation/api/sent.py"
+M4_OPSR = ROOT / "src/presentation/api/routes_ops.py"
+M4_NTF = ROOT / "src/presentation/api/notify.py"
+M4_SCH = ROOT / "src/presentation/api/scheduler.py"
+M4_WAT = ROOT / "src/presentation/api/watch.py"
+CASES += [
+ ('state가 없는 옛 장부를 sent로 안 읽는다', M4_LGR, 'state: Literal["claimed", "sent", "unknown"] = "sent"', 'state: Literal["claimed", "sent", "unknown"] = "claimed"', ['tests/report/test_ledger.py::test_state가_없는_옛_장부는_sent로_읽는다']),
+ ('보내는 중인 장부를 이미 보냈다고 한다', M4_LGR, '    if record.state == "claimed":\n        return (f"보내는', '    if False:\n        return (f"보내는', ['tests/report/test_ledger.py::test_장부가_왜_막는지_상태마다_다르게_말한다']),
+ ('나갔는지 모르는 장부를 이미 보냈다고 한다', M4_LGR, '    if record.state == "unknown":\n', '    if False:\n', ['tests/report/test_ledger.py::test_장부가_왜_막는지_상태마다_다르게_말한다']),
+ ('잡을 때 이미 있는 장부를 덮는다', M4_LGR, 'open(path, "xb")', 'open(path, "wb")', ['tests/report/test_ledger.py::test_이미_있으면_못_잡고_장부는_그대로다']),
+ ('잡은 장부가 claimed가 아니다', M4_LGR, 'record = record.model_copy(update={"state": "claimed"})', 'record = record.model_copy()', ['tests/report/test_ledger.py::test_잡으면_claimed로_적힌다']),
+ ('폴더를 못 만든 것을 이미 보냄으로 읽는다', M4_LGR, '섞이면 아무도 안 보내고 아무도 모른다.\n        return Refused(f"{type(exc).__name__}: {exc}")', '섞이면 아무도 안 보내고 아무도 모른다.\n        return Refused()', ['tests/report/test_ledger.py::test_못_쓰면_이미_있음이_아니라_이유다']),
+ ('장부를 쓰다 실패하면 빈 장부가 남는다', M4_LGR, '        path.unlink(missing_ok=True)                # 닫은', '        pass                # 닫은', ['tests/report/test_ledger.py::test_쓰다_실패하면_빈_장부를_안_남긴다']),
+ ('force가 덮은 원래 장부를 잊는다', M4_LGR, 'before = path.read_bytes()', 'before = None', ['tests/report/test_ledger.py::test_force로_잡았다_안_나갔으면_원래_장부로_되돌린다']),
+ ('장부가 없으면 force가 못 잡는다', M4_LGR, 'if force and path.is_file():', 'if force:', ['tests/report/test_ledger.py::test_덮을_장부가_없으면_force도_새로_잡는다']),
+ ('남이 넘겨받은 장부를 지우거나 바꾼다', M4_LGR, 'if outcome != "sent" and current not in (None, claim.written):', 'if False:', ['tests/report/test_ledger.py::test_그_사이_force로_넘겨받은_장부는_안_건드린다']),
+ ('넘겨받은 장부 위에는 나갔다고도 안 적는다', M4_LGR, 'if outcome != "sent" and current not in (None, claim.written):', 'if current not in (None, claim.written):', ['tests/report/test_ledger.py::test_나갔으면_넘겨받은_장부_위에도_적는다']),
+ ('안 나갔는데 원래 장부로 안 되돌린다', M4_LGR, 'elif claim.before is not None:', 'elif False:', ['tests/report/test_ledger.py::test_force로_잡았다_안_나갔으면_원래_장부로_되돌린다']),
+ ('안 나갔는데 장부를 안 지운다', M4_LGR, '        else:\n            path.unlink(missing_ok=True)', '        else:\n            pass', ['tests/report/test_ledger.py::test_확실히_안_나갔으면_장부를_지운다']),
+ ('장부에 보낸 시각이 아니라 잡은 시각이 남는다', M4_LGR, 'update={"state": outcome, "sent_at": at}', 'update={"state": outcome}', ['tests/report/test_ledger.py::test_보낸_뒤의_상태와_시각을_적는다']),
+ ('알리는 사이 적힌 결과를 모름으로 덮는다', M4_LGR, 'if current != seen:', 'if False:', ['tests/report/test_ledger.py::test_알리는_사이에_결과가_적혔으면_그대로_둔다']),
+ ('보냈다면서 나갔을 수 있다고 해도 받는다', M4_DOM, 'if self.maybe_sent and self.status != "error":', 'if False:', ['tests/infrastructure/test_mail_agent.py::test_나갔을_수_있다는_실패에만_붙는다']),
+ ('나갔을 수 있다를 글로만 넘긴다', MAG, 'maybe_sent=maybe_sent', 'maybe_sent=False', ['tests/infrastructure/test_mail_agent.py::test_접수_뒤의_JSON_RPC_오류는_나갔을_수_있다고_한다']),
+ ('꺼진 메일에도 수신자가 있다고 한다', MAG, 'return list(self._cfg.recipients) if self._cfg.enabled else []', 'return list(self._cfg.recipients)', ['tests/infrastructure/test_mail_agent.py::test_수신자는_켜져_있을_때만_있다']),
+ ('메일이 꺼져 있어도 장부를 잡는다', M4_PUB, ' and not dry_run and bool(mail.recipients)', ' and not dry_run', ['tests/report/test_publish.py::test_메일이_꺼져_있으면_장부를_안_잡는다']),
+ ('남이 잡은 날을 장부 고장으로 읽는다', M4_PUB, '            if claim.problem is None:\n', '            if False:\n', ['tests/report/test_publish.py::test_둘이_같이_발행해도_하나만_보내고_진_쪽은_HTML도_안_쓴다']),
+ ('장부를 못 써도 보낸다', M4_PUB, 'if mail is None or ledger_error:', 'if mail is None:', ['tests/report/test_publish.py::test_장부를_못_쓰면_안_보내고_파일은_남긴다']),
+ ('장부를 못 쓴 것이 실패가 아니다', M4_PUB, 'return bool(self.write_error or self.ledger_error)', 'return bool(self.write_error)', ['tests/report/test_publish.py::test_장부를_못_쓰면_안_보내고_파일은_남긴다']),
+ ('발송 중 예외를 안 나간 것으로 단정한다', M4_PUB, 'status="error", maybe_sent=True,', 'status="error", maybe_sent=False,', ['tests/report/test_publish.py::test_발송_중_예외는_나갔는지_모르는_것이다']),
+ ('나갔는지 모르는데 장부를 지운다', M4_PUB, '"unknown" if result.maybe_sent else "not_sent"', '"not_sent"', ['tests/report/test_publish.py::test_나갔는지_모르면_unknown이고_다음_발행은_안_보낸다']),
+ ('확실히 안 나갔는데 장부를 남긴다', M4_PUB, '"unknown" if result.maybe_sent else "not_sent"', '"unknown"', ['tests/report/test_publish.py::test_확실히_안_나갔으면_장부가_없고_다음_발행이_보낸다']),
+ ('발행이 force를 장부에 안 넘긴다', M4_PUB, 'job_id=job_id), force=force)', 'job_id=job_id))', ['tests/report/test_publish.py::test_장부가_있어도_보내는_실행은_그_이름에_쓴다']),
+ ('장부에 누가 잡았는지가 없다', M4_PUB, 'trigger=trigger, job_id=job_id)', 'trigger="manual")', ['tests/report/test_publish.py::test_보내는_순간_장부는_이미_claimed다']),
+ ('보낸 결과를 못 적은 것을 숨긴다', M4_PUB, 'if problem else None\n    return Published(path=path, subject=subject, write_error=write_error, mail=result', 'if False else None\n    return Published(path=path, subject=subject, write_error=write_error, mail=result', ['tests/report/test_publish.py::test_보냈는데_결과를_못_적으면_실패로_말하고_claimed로_남는다']),
+ ('딱 절반을 못 읽어도 보낸다', M4_PUB, 'unread * 2 < read + unread', 'unread * 2 <= read + unread', ['tests/report/test_publish.py::test_읽은_법인이_없거나_절반_이상_못_읽었으면_안_보낸다']),
+ ('한 곳도 못 읽어야 안 보낸다', M4_PUB, 'if read and unread * 2 < read + unread:', 'if read:', ['tests/report/test_publish.py::test_읽은_법인이_없거나_절반_이상_못_읽었으면_안_보낸다']),
+ ('설정으로 뺀 법인을 못 읽은 법인으로 센다', M4_PUB, 'sum(site.status == "error" for site in facts.sites)', 'sum(site.status != "ok" for site in facts.sites)', ['tests/report/test_publish.py::test_읽은_법인이_없거나_절반_이상_못_읽었으면_안_보낸다']),
+ ('report run이 빈 리포트를 보낸다', M4_MAIN, 'if sending and mail.recipients and (why := why_not_send(facts)):', 'if False:', ['tests/test_cli_report_ledger.py::test_전_법인을_못_읽으면_파일도_메일도_장부도_없이_실패다', 'tests/test_report_once.py::test_전_법인을_못_읽으면_한_통도_안_나간다']),
+ ('메일이 꺼진 설정에서 빈 리포트 파일을 안 만든다', M4_MAIN, 'if sending and mail.recipients and (why := why_not_send(facts)):', 'if sending and (why := why_not_send(facts)):', ['tests/test_cli_report_ledger.py::test_보내지_않는_실행은_다_못_읽어도_파일을_만든다']),
+ ('집계하는 사이 남이 잡은 것을 성공으로 끝낸다', M4_MAIN, '    if published.already:\n', '    if False:\n', ['tests/test_cli_report_ledger.py::test_집계하는_사이_남이_잡았으면_안_보내고_이미_보냄이다']),
+ ('장부를 못 쓴 이유를 stderr에 안 남긴다', M4_MAIN, '    if published.ledger_error:\n        print(', '    if published.ledger_error:\n        str(', ['tests/test_cli_report_ledger.py::test_장부를_못_쓰면_안_보내고_실패다']),
+ ('report run이 force를 발행에 안 넘긴다', M4_MAIN, 'force=args.force, trigger=args.trigger', 'trigger=args.trigger', ['tests/test_cli_report_ledger.py::test_force가_확실히_실패하면_보낸_장부가_남는다']),
+ ('schedule 명령이 빈 리포트를 보낸다', M4_MAIN, '        if sending and (why := why_not_send(facts)):', '        if False:', ['tests/test_cli_report_ledger.py::test_schedule_명령도_빈_리포트를_안_보낸다']),
+ ('schedule 명령이 이미 보낸 날을 먼저 안 본다', M4_MAIN, '        if sending and ledger.exists(out_dir, name, day):', '        if False:', ['tests/test_cli_report_ledger.py::test_schedule_명령도_장부를_잡고_이미_보낸_날은_안_보낸다']),
+ ('schedule 명령의 장부가 사람이 보낸 것으로 적힌다', M4_MAIN, 'dry_run=args.dry_run, trigger="schedule")', 'dry_run=args.dry_run)', ['tests/test_cli_report_ledger.py::test_schedule_명령도_장부를_잡고_이미_보낸_날은_안_보낸다']),
+ ('mail send가 발송 중 예외에 추적만 찍고 죽는다', M4_MAIN, '_run(deliver(sender, subject, body, clock=_clock(args, env)))', '_run(sender.send(subject, body))', ['tests/test_cli_mail.py::test_발송이_던져도_나갔을_수_있다고_stderr에_남긴다']),
+ ('시간 초과로 죽인 resend를 안 나간 것으로 읽는다', M4_SNT, 'killed = job.status == "timeout" or ', 'killed = ', ['tests/presentation/api/test_sent.py::test_시간_초과는_종료_코드와_상관없이_모르는_것이다']),
+ ('밖에서 죽은 resend를 안 나간 것으로 읽는다', M4_SNT, 'job.exit_code < 0', 'False', ['tests/presentation/api/test_sent.py::test_resend가_나갔는지_모르면_unknown']),
+ ('stderr의 나갔을 수 있다를 안 본다', M4_SNT, 'if killed or MAYBE_SENT in job.stderr', 'if killed', ['tests/presentation/api/test_sent.py::test_resend가_나갔는지_모르면_unknown']),
+ ('안 나간 resend도 모름으로 적는다', M4_SNT, '"unknown" if killed or MAYBE_SENT in job.stderr else "not_sent"', '"unknown"', ['tests/presentation/api/test_sent.py::test_resend_force가_확실히_실패하면_원래_장부로_돌아온다']),
+ ('409가 상태와 상관없이 이미 보냈다고 한다', M4_SNT, 'f"{ledger.explain(record)}. 그래도', 'f"이미 보냈다. 그래도', ['tests/presentation/api/test_sent.py::test_409는_장부의_상태를_말한다']),
+ ('나갔는지 모르는 날을 보냄으로 보인다', M4_SNT, 'record.get("state", "sent") == "sent"', 'True', ['tests/presentation/api/test_sent.py::test_나갔는지_모르는_장부는_보냄도_missed도_아니다']),
+ ('못 띄운 resend가 장부를 잡은 채로 둔다', M4_OPSR, '            ledger.settle(claim, "not_sent", at=ctx.clock())\n', '            pass\n', ['tests/presentation/api/test_sent.py::test_resend가_자리가_없어_못_띄우면_장부를_놓는다']),
+ ('resend가 장부를 못 써도 이미 보냄이라 한다', M4_OPSR, '            if claim.problem is None:\n', '            if True:\n', ['tests/presentation/api/test_sent.py::test_resend는_장부를_못_쓰면_안_보낸다']),
+ ('resend가 force를 장부에 안 넘긴다', M4_OPSR, 'job_id=job_id), force=req.force)', 'job_id=job_id))', ['tests/presentation/api/test_sent.py::test_resend_force가_확실히_실패하면_원래_장부로_돌아온다']),
+ ('나갔는지 모르는 날의 실패 알림이 다시 보내라부터 말한다', M4_NTF, '    elif state is not None:\n', '    elif False:\n', ['tests/presentation/api/test_notify.py::test_나갔는지_모르면_받은_편지함을_먼저_보라고_한다']),
+ ('장부가 남은 날에 force 없이 다시 보내라고 한다', M4_NTF, '_resend(day, force=state is not None)', '_resend(day, force=False)', ['tests/presentation/api/test_notify.py::test_나갔는지_모르면_받은_편지함을_먼저_보라고_한다']),
+ ('나간 메일을 다시 보내라고 알린다', M4_NTF, '    if state == "sent":\n', '    if False:\n', ['tests/presentation/api/test_notify.py::test_메일은_나갔는데_실패한_실행이면_다시_보내라고_하지_않는다']),
+ ('앱이 슬롯 뒤에 떴다는 말을 안 한다', M4_NTF, '    if started_at > slot:\n', '    if False:\n', ['tests/presentation/api/test_watch.py::test_앱이_슬롯_뒤에_떴으면_장부가_사라졌을_수_있다고_말한다']),
+ ('앱이 줄곧 떠 있었어도 재시작을 의심한다', M4_NTF, '    if started_at > slot:\n', '    if True:\n', ['tests/presentation/api/test_watch.py::test_슬롯_뒤_40분이_지나도_장부가_없으면_한_번_알린다']),
+ ('일시정지 중이라는 말을 안 한다', M4_NTF, '    if paused:\n', '    if False:\n', ['tests/presentation/api/test_watch.py::test_일시정지_중이어도_알리고_그렇다고_말한다']),
+ ('깨진 장부를 없는 장부로 알린다', M4_SCH, 'record.state if record else "깨짐" if problem else None', 'record.state if record else None', ['tests/presentation/api/test_notify.py::test_깨진_장부도_나갔는지_모르는_날이다']),
+ ('알린 뒤에도 claimed로 남는다(실패 알림)', M4_SCH, '                    ledger.mark_unknown(output_dir, record)\n', '                    pass\n', ['tests/presentation/api/test_notify.py::test_보내다_죽은_예약_실행을_알리면_장부는_unknown이_된다']),
+ ('남이 보내는 중인 장부를 모름으로 바꾼다', M4_SCH, ' and record.job_id == failed.id:', ':', ['tests/presentation/api/test_notify.py::test_다른_실행이_잡은_장부는_안_바꾼다']),
+ ('알림이 못 나갔는데 알린 것으로 친다', M4_SCH, '            if told["status"] == "sent":\n                self._told.add((name, day))', '            if True:\n                self._told.add((name, day))', ['tests/presentation/api/test_notify.py::test_알림이_못_나갔으면_claimed로_둔다', 'tests/presentation/api/test_watch.py::test_실패_알림이_못_나간_날은_알린다']),
+ ('실패 알림이 간 날을 또 알린다', M4_SCH, '                self._told.add((name, day))\n', '                pass\n', ['tests/presentation/api/test_watch.py::test_실패_알림이_간_날은_다시_안_알린다']),
+ ('작업이 도는 중에도 본다', M4_SCH, '        if self._runner.running() is not None:\n            return\n', '', ['tests/presentation/api/test_watch.py::test_작업이_돌고_있으면_이번에는_넘긴다']),
+ ('발사하는 중인 시나리오도 알린다', M4_SCH, ' or trouble.name in self._firing', '', ['tests/presentation/api/test_watch.py::test_발사하는_중이면_실패_알림에_맡긴다']),
+ ('알리기에 실패하면 5분마다 또 시도한다', M4_SCH, ' or self._tried.get(key) == now.date()', '', ['tests/presentation/api/test_watch.py::test_claimed_알림이_실패하면_그날은_끝이고_다음_날_다시_알린다']),
+ ('한 번 시도한 날은 다음 날에도 안 알린다', M4_SCH, 'self._tried.get(key) == now.date()', 'key in self._tried', ['tests/presentation/api/test_watch.py::test_claimed_알림이_실패하면_그날은_끝이고_다음_날_다시_알린다']),
+ ('알린 claimed를 unknown으로 안 바꾼다', M4_SCH, '                    ledger.mark_unknown(output_dir, trouble.record)\n', '                    pass\n', ['tests/presentation/api/test_watch.py::test_15분_넘은_claimed를_알리고_unknown으로_바꾼다']),
+ ('늦은 슬롯을 자정 뒤에 또 알린다', M4_SCH, '                    self._told.add(key)\n', '                    pass\n', ['tests/presentation/api/test_watch.py::test_늦은_슬롯을_알린_뒤_날이_바뀌어도_다시_안_알린다']),
+ ('한 번 던지면 더는 안 본다', M4_SCH, '                self._watch_error = f"{type(exc).__name__}: {exc}"\n', '                raise\n', ['tests/presentation/api/test_watch.py::test_보다가_던져도_다음_번에_또_본다']),
+ ('꺼진 시나리오의 슬롯도 본다', M4_SCH, 'watch.find(output_dir, self._wanted(), now)', 'watch.find(output_dir, self._scenarios, now)', ['tests/presentation/api/test_watch.py::test_슬롯이_없는_날과_꺼진_시나리오는_안_본다']),
+ ('5분마다 안 본다', M4_WAT, 'EVERY_S = 300.0', 'EVERY_S = 3600.0', ['tests/presentation/api/test_watch.py::test_5분마다_본다']),
+ ('보내는 중인 장부를 너무 일찍 의심한다', M4_WAT, 'STUCK_AFTER = timedelta(minutes=15)', 'STUCK_AFTER = timedelta(minutes=10)', ['tests/presentation/api/test_watch.py::test_15분_넘은_claimed를_알리고_unknown으로_바꾼다']),
+ ('보내다 죽은 장부를 늦게 안다', M4_WAT, 'STUCK_AFTER = timedelta(minutes=15)', 'STUCK_AFTER = timedelta(minutes=30)', ['tests/presentation/api/test_watch.py::test_15분_넘은_claimed를_알리고_unknown으로_바꾼다']),
+ ('끝난 장부도 멈춘 것으로 본다', M4_WAT, 'if record.state == "claimed" and now', 'if now', ['tests/presentation/api/test_watch.py::test_끝난_장부는_알리지_않는다']),
+ ('시간대가 없는 장부 시각에 넘어진다', M4_WAT, 'now - _aware(record.sent_at, now)', 'now - record.sent_at', ['tests/presentation/api/test_watch.py::test_시간대가_없는_장부의_시각도_읽는다']),
+ ('슬롯 직후부터 장부가 없다고 한다', M4_WAT, 'MISSING_AFTER = timedelta(minutes=40)', 'MISSING_AFTER = timedelta(minutes=35)', ['tests/presentation/api/test_watch.py::test_슬롯_뒤_40분이_지나도_장부가_없으면_한_번_알린다']),
+ ('40분이 지나도 장부가 없다고 안 한다', M4_WAT, 'MISSING_AFTER = timedelta(minutes=40)', 'MISSING_AFTER = timedelta(minutes=45)', ['tests/presentation/api/test_watch.py::test_슬롯_뒤_40분이_지나도_장부가_없으면_한_번_알린다']),
+ ('자정 직전 슬롯을 영영 못 본다', M4_WAT, 'today_slot(scenario.schedule, then)', 'today_slot(scenario.schedule, now)', ['tests/presentation/api/test_watch.py::test_자정_직전_슬롯은_날이_바뀐_뒤에_그날_것으로_본다']),
+ ('장부가 있는 날도 없다고 한다', M4_WAT, 'if not ledger.exists(output_dir, name, day):', 'if True:', ['tests/presentation/api/test_watch.py::test_장부가_있으면_없는_날이_아니다']),
+]
+
+assert len(CASES) >= 1904, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:
@@ -4489,6 +4579,8 @@ for label, path, old, new, tests in CASES:
         bad.append(f"{label}: 자리 못 찾음"); print(f"???  {label}"); continue
     _ORIGINAL[path] = src
     path.write_text(src.replace(old, new, 1), encoding="utf-8")
+    # 앞 케이스가 되돌린 원본을 **다른** 케이스의 테스트가 같은 초에 컴파일해 뒀을 수 있다 — 길이까지 같은 변이는 그 캐시로 돌아 초록이 된다.
+    _drop_pyc(path)
     try:
         done = subprocess.run([".venv/bin/python", "-m", "pytest", "-q", *tests],
                               cwd=ROOT, capture_output=True, text=True)

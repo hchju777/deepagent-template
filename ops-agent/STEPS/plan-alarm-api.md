@@ -137,7 +137,8 @@ docker build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" \
    - `GET /schedule`: 켜짐, cron, 다음 시각, 최근 결과(성공/실패/이미 보냄, 소요, 작업 id).
    - `POST /schedule/pause`, `/schedule/resume`: 메모리에만.
    - 테스트는 가짜 시계로.
-3. **발송 장부**
+3. **발송 장부** — 메일 ④(12-30)가 바꿨다: 보낸 뒤가 아니라 **보내기 직전에** 잡고 결과대로 적는다. 지금 모양은
+   [step-08-mail.md](step-08-mail.md) "발송 장부". 아래는 만들 때의 기록이다.
    - CLI `report run`이 실제 발송 성공 뒤 `output/sent/<시나리오>-<기준일>.json`을 쓴다. 내용: 발송 시각,
      제목, 수신자 수, 계기(`schedule`|`manual`), 작업 id. 계기와 작업 id는 `--trigger`, `--job-id`로 받는다.
    - 장부가 있으면 집계·LLM **전에** 멈추고 알린다("이미 보냄" 전용 종료 코드). `--force`로 덮어쓴다.
@@ -311,7 +312,8 @@ docker build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" \
 
 **정한 세부**
 
-- 장부는 `mail.status == "sent"`일 때만 쓴다(꺼짐·실패·dry-run·no-mail은 안 쓴다). 메일은 나갔는데 장부를 못 쓰면 **실패**
+- (메일 ④가 바꿨다 — 보내기 직전에 `claimed`로 잡는다. 장부를 못 쓰면 안 보낸다.)
+  장부는 `mail.status == "sent"`일 때만 쓴다(꺼짐·실패·dry-run·no-mail은 안 쓴다). 메일은 나갔는데 장부를 못 쓰면 **실패**
   (다음에 누가 다시 돌리면 두 통이 된다).
 - `report/run`의 409는 **보내는 실행**(dry_run·no_mail 아님)이고 force가 아닐 때만. CLI도 같은 장부를 보고 4로 멈추므로 API의
   확인은 30분짜리 작업을 안 띄우고 바로 답하려는 것이다.
@@ -321,7 +323,8 @@ docker build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" \
 - `GET /schedule`의 시나리오마다 `today`: `day`(오늘 돌면 쓸 기준일) · `sent` · `ledger` · `slot`(오늘 cron 시각, 주말·interval이면
   null) · **`missed`** = 슬롯이 지났고 · 장부가 없고 · 오늘 발사 기록이 없고 · 지금 발사 중이 아니고 · 일시정지가 아닐 때.
   오늘 발사했는데 실패한 것은 `missed`가 아니라 최근 결과의 `failed`다(6단계 알림). 건너뛴 날 다시 보내는 것은 사람이 정한다.
-- 손대지 않은 것: CLI `schedule`(옛 상주 명령)은 장부를 안 본다 — 컨테이너는 API의 스케줄러만 띄운다. `report render`의 종료
+- 손대지 않은 것: CLI `schedule`(옛 상주 명령)은 장부를 안 본다 — 컨테이너는 API의 스케줄러만 띄운다(메일 ④부터는 본다 — 잡는 자리가
+  `publish()`라 같이 막힌다). `report render`의 종료
   코드도 그대로(API가 부르지 않는다).
 
 **확인한 것**
@@ -516,6 +519,9 @@ dry-run·no-mail `report run`이 기준일 HTML을 다시 쓴다 — 그날 장�
   `{"status": "failed", "to", "job_id", "why": "<상태> (종료 코드) — <stderr 마지막 줄>"}`, 안 보냈으면 `{"status": "skipped",
   "why": "오늘 이미 알렸다 …" | "mail.enabled=false" | "mail.notify_to가 비어 있다"}`. app.json을 못 읽으면 `failed`와 이유.
 - 사람이 Swagger로 돌린 실행의 실패는 알리지 않는다 — 그 사람이 이미 봤다.
+- **메일 ④가 더한 것**: 실패 알림은 그날 장부를 같이 본다(나갔는지 모르면 "받은 편지함 먼저 확인"과 `force=true`). 끝나지 않아서 실패
+  알림이 못 가는 날(15분 넘은 `claimed`, 슬롯 뒤 40분이 지나도 장부 없음)은 스케줄러가 5분마다 찾아 같은 `notify_to`로 알린다
+  (`watch.py`). 결과는 `GET /schedule`의 시나리오마다 `watch`, 마지막으로 본 때와 못 본 이유는 `watched_at`·`watch_error`.
 - app.json은 알릴 때 읽는다(시나리오는 뜰 때 한 번) — 받을 사람을 고치려고 다시 띄울 필요가 없다.
 
 **확인한 것**

@@ -4,7 +4,7 @@
 작업은 하위 프로세스 없이 끝난다(`ScriptedRunner`): 여기서 보는 것은 언제 알리고, 누구에게, 무엇을 싣고, 결과를 어디 남기는가다.
 """
 import json
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -145,6 +145,99 @@ async def test_알림은_장부를_안_쓴다(cli_root):
     last, _ = await fire(cli_root, report_fails(cli_root, fake), fake)
     assert last["notify"]["status"] == "sent"
     assert ledger.all_records(cli_root / "output") == []
+
+
+# ── 장부가 말하는 것 — 나갔는지 모르는 날 ──────────────────────────────
+
+THU = date(2026, 10, 29)
+
+
+def claimed_by_report(cli_root, state="claimed"):
+    """리포트 작업이 장부를 그 상태로 남기고 끝난다 — 진짜 CLI가 하는 일을 대신한다."""
+    def exit_code(argv):
+        if not is_report(argv):
+            return 0
+        assert ledger.write(cli_root / "output", ledger.SentRecord(
+            scenario="daily-alarm", day=THU, sent_at=FRI_07.replace(hour=8), subject="s", recipients=2, trigger="schedule",
+            job_id=argv[argv.index("--job-id") + 1], state=state)) is None
+        return 1
+    return exit_code
+
+
+def on_disk(cli_root):
+    return ledger.read(cli_root / "output", "daily-alarm", THU)[0]
+
+
+@pytest.mark.parametrize("state", ["unknown", "claimed"])
+async def test_나갔는지_모르면_받은_편지함을_먼저_보라고_한다(cli_root, state):
+    """장부가 남아 있어 그냥 resend하면 409다 — force까지 말해야 안 온 메일을 다시 보낼 수 있다."""
+    with_notify(cli_root)
+    fake = FakeTime(FRI_07)
+    runner = ScriptedRunner(cli_root, fake.clock, exit_code=claimed_by_report(cli_root, state))
+    _, jobs = await fire(cli_root, runner, fake)
+    [mail] = mail_jobs(jobs)
+    body = real_parse(mail.argv).body
+    assert "받은 편지함 먼저 확인" in body and "date=2026-10-29, force=true" in body
+
+
+async def test_안_나간_것이_확실하면_받은_편지함_말을_안_한다(cli_root):
+    with_notify(cli_root)
+    fake = FakeTime(FRI_07)
+    _, jobs = await fire(cli_root, report_fails(cli_root, fake), fake)
+    [mail] = mail_jobs(jobs)
+    body = real_parse(mail.argv).body
+    assert "받은 편지함" not in body and "force" not in body
+
+
+async def test_메일은_나갔는데_실패한_실행이면_다시_보내라고_하지_않는다(cli_root):
+    """HTML을 못 쓰고 메일은 나간 실행이다 — "안 나갔을 수 있다"고 하면 읽은 사람이 두 통째를 보낸다."""
+    with_notify(cli_root)
+    fake = FakeTime(FRI_07)
+    runner = ScriptedRunner(cli_root, fake.clock, exit_code=claimed_by_report(cli_root, "sent"))
+    _, jobs = await fire(cli_root, runner, fake)
+    [mail] = mail_jobs(jobs)
+    body = real_parse(mail.argv).body
+    assert "메일은 나갔다" in body and "report/resend" not in body and "report/run" not in body
+
+
+async def test_깨진_장부도_나갔는지_모르는_날이다(cli_root):
+    with_notify(cli_root)
+    path = ledger.path_for(cli_root / "output", "daily-alarm", THU)
+    path.parent.mkdir(parents=True)
+    path.write_text("{깨짐", encoding="utf-8")
+    fake = FakeTime(FRI_07)
+    _, jobs = await fire(cli_root, report_fails(cli_root, fake), fake)
+    [mail] = mail_jobs(jobs)
+    body = real_parse(mail.argv).body
+    assert "받은 편지함 먼저 확인" in body and "force=true" in body
+
+
+async def test_보내다_죽은_예약_실행을_알리면_장부는_unknown이_된다(cli_root):
+    with_notify(cli_root)
+    fake = FakeTime(FRI_07)
+    await fire(cli_root, ScriptedRunner(cli_root, fake.clock, exit_code=claimed_by_report(cli_root)), fake)
+    assert on_disk(cli_root).state == "unknown"
+
+
+async def test_알림이_못_나갔으면_claimed로_둔다(cli_root):
+    """unknown으로 바꾸면 5분마다 보는 쪽이 지나쳐 아무도 모르게 된다."""
+    with_notify(cli_root)
+    fake = FakeTime(FRI_07)
+    report = claimed_by_report(cli_root)
+    runner = ScriptedRunner(cli_root, fake.clock, exit_code=lambda argv: report(argv) if is_report(argv) else 1)
+    await fire(cli_root, runner, fake)
+    assert on_disk(cli_root).state == "claimed"
+
+
+async def test_다른_실행이_잡은_장부는_안_바꾼다(cli_root):
+    """예약 실행이 실패하는 사이 사람이 손으로 보내는 중일 수 있다."""
+    with_notify(cli_root)
+    ledger.write(cli_root / "output", ledger.SentRecord(
+        scenario="daily-alarm", day=THU, sent_at=FRI_07.replace(hour=8), subject="s", recipients=2, trigger="manual",
+        job_id=None, state="claimed"))
+    fake = FakeTime(FRI_07)
+    await fire(cli_root, report_fails(cli_root, fake), fake)
+    assert on_disk(cli_root).state == "claimed"
 
 
 # ── 하루 한 통·재시도 없음·안 보낸 이유 ────────────────────────────────

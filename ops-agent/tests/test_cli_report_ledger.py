@@ -52,10 +52,10 @@ def scenario(root, *, sites):
 
 
 class Mail:
-    """가짜 발송 — 보낸 횟수를 센다. `status`로 실패를 흉내 낸다."""
+    """가짜 발송 — 보낸 횟수를 센다. `status`로 실패를 흉내 낸다. `during`은 보내는 도중에 부른다."""
 
-    def __init__(self, status="sent"):
-        self.status, self.sent = status, []
+    def __init__(self, status="sent", maybe_sent=False, during=None):
+        self.status, self.maybe_sent, self.during, self.sent = status, maybe_sent, during, []
 
     def install(self, monkeypatch):
         from src.domain.mail import MailResult
@@ -66,6 +66,10 @@ class Mail:
             def __init__(self, cfg):
                 self.cfg = cfg
 
+            @property
+            def recipients(self):
+                return list(self.cfg.recipients) if self.cfg.enabled else []
+
             def full_subject(self, key):
                 return f"{self.cfg.subject_prefix} {key}"
 
@@ -74,9 +78,11 @@ class Mail:
 
             async def send(self, subject, body):
                 outer.sent.append(subject)
+                if outer.during:
+                    outer.during()
                 if outer.status == "error":
                     return MailResult(status="error", sent_at=datetime(2026, 9, 7, 8, 1), recipients=[],
-                                      subject=subject, error="게이트웨이 500")
+                                      subject=subject, error="게이트웨이 500", maybe_sent=outer.maybe_sent)
                 if not self.cfg.enabled:
                     return MailResult(status="skipped", sent_at=datetime(2026, 9, 7, 8, 1), recipients=[],
                                       subject=subject, reason="mail.enabled=false")
@@ -194,14 +200,14 @@ def test_일부_법인을_못_읽고_보냈으면_경고이고_장부는_쓴다(
     assert "mx/sevt" in capsys.readouterr().err
 
 
-def test_보냈는데_장부를_못_쓰면_실패다(config, monkeypatch, capsys):
-    """다음에 누가 다시 돌리면 두 통이 된다 — 사람이 봐야 한다."""
+def test_장부를_못_쓰면_안_보내고_실패다(config, monkeypatch, capsys):
+    """기록 없이 보내면 다음에 누가 다시 돌릴 때 두 통이 된다."""
     mail = Mail().install(monkeypatch)
     config[2].mkdir(parents=True)
     (config[2] / "sent").write_text("폴더 자리에 파일", encoding="utf-8")
     assert run(config) == exit_codes.FAILED
-    assert len(mail.sent) == 1
-    assert "메일은 나갔는데 장부를 못 썼다" in capsys.readouterr().err
+    assert mail.sent == []
+    assert "장부를 못 써서" in capsys.readouterr().err
 
 
 def test_깨진_장부도_있음으로_보고_안_보낸다(config, monkeypatch, capsys):
@@ -306,3 +312,141 @@ def test_발송_실패의_사유가_실패_알림에_실리는_stderr_끝에_나
     Mail(status="error").install(monkeypatch)
     assert run(config) == exit_codes.FAILED
     assert "메일 실패 — 게이트웨이 500" in stderr_tail(capsys.readouterr().err)[-1]
+
+
+# ── 빈 리포트를 보내지 않는다 ───────────────────────────────────────────
+
+def unreadable(config, *fcts):
+    """그 법인들의 설정을 깨뜨린다 — 못 읽은 법인(error)이 된다. 새 이름이면 registry에도 넣는다."""
+    root = config[0]
+    registry = json.loads((root / "registry.json").read_text(encoding="utf-8"))
+    for fct in fcts:
+        (root / "fct" / fct).mkdir(parents=True, exist_ok=True)
+        (root / "fct" / fct / "mx.json").write_text("{깨짐", encoding="utf-8")
+        if fct not in {s["fct"] for s in registry["sites"]}:
+            registry["sites"].append({"gbm": "mx", "fct": fct})
+    (root / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+
+
+def test_전_법인을_못_읽으면_파일도_메일도_장부도_없이_실패다(config, monkeypatch, capsys):
+    mail = Mail().install(monkeypatch)
+    unreadable(config, "gumi")
+
+    def no_llm(*args, **kwargs):
+        raise AssertionError("보내지 않을 리포트에 LLM을 불렀다")
+    monkeypatch.setattr("src.__main__._comments", no_llm)
+
+    assert run(config) == exit_codes.FAILED
+    assert mail.sent == [] and not list(config[2].rglob("*.*"))
+    err = capsys.readouterr().err
+    assert "mx/gumi" in err and "1곳 중 1곳" in err.rstrip().splitlines()[-1]      # 실패 알림은 stderr 끝을 싣는다
+
+
+@pytest.mark.parametrize("sites,broken,code", [
+    (["mx/gumi", "mx/a"], ["a"], exit_codes.FAILED),                            # 절반
+    (["mx/gumi", "mx/a", "mx/sevt"], ["a"], exit_codes.FAILED),                 # sevt는 설정에서 빠졌다 — 분모가 아니다
+])
+def test_절반_이상_못_읽으면_안_보낸다(config, monkeypatch, sites, broken, code):
+    mail = Mail().install(monkeypatch)
+    unreadable(config, *broken)
+    scenario(config[0], sites=sites)
+    assert run(config) == code
+    assert mail.sent == [] and read_ledger(config[2]) is None
+
+
+def test_절반보다_적게_못_읽었으면_보내고_경고다(config, monkeypatch):
+    mail = Mail().install(monkeypatch)
+    root = config[0]
+    unreadable(config, "a")
+    (root / "fct" / "b").mkdir()
+    (root / "fct" / "b" / "mx.json").write_text((root / "fct" / "gumi" / "mx.json").read_text(encoding="utf-8"),
+                                                encoding="utf-8")
+    scenario(root, sites=["mx/gumi", "mx/b", "mx/a"])
+    assert run(config) == exit_codes.WARNING
+    assert len(mail.sent) == 1
+
+
+@pytest.mark.parametrize("how", ["--dry-run", "--no-mail", "enabled=false"])
+def test_보내지_않는_실행은_다_못_읽어도_파일을_만든다(config, monkeypatch, how):
+    mail = Mail().install(monkeypatch)
+    unreadable(config, "gumi")
+    if how == "enabled=false":
+        mail_off(config)
+    assert run(config, *([how] if how.startswith("--") else [])) == exit_codes.WARNING
+    assert (config[2] / f"daily-alarm-{DAY}.html").exists()
+    assert read_ledger(config[2]) is None
+
+
+def mail_off(config):
+    app = json.loads((config[0] / "app.json").read_text(encoding="utf-8"))
+    app["mail"]["enabled"] = False
+    (config[0] / "app.json").write_text(json.dumps(app), encoding="utf-8")
+
+
+# ── 장부의 상태 ─────────────────────────────────────────────────────────
+
+def test_나갔는지_모르는_실패는_unknown이고_다시_돌려도_안_보낸다(config, monkeypatch, capsys):
+    Mail(status="error", maybe_sent=True).install(monkeypatch)
+    assert run(config) == exit_codes.FAILED
+    assert read_ledger(config[2]).state == "unknown"
+    again = Mail().install(monkeypatch)
+    capsys.readouterr()
+    assert run(config) == exit_codes.ALREADY_SENT
+    out = capsys.readouterr().out
+    assert again.sent == [] and "나갔는지 모른다" in out and "이미 보냈다" not in out
+
+
+def test_집계하는_사이_남이_잡았으면_안_보내고_이미_보냄이다(config, monkeypatch, capsys):
+    """장부를 처음 볼 때는 없었다 — 집계·LLM이 도는 몇 분이 틈이다."""
+    from datetime import date
+    mail = Mail().install(monkeypatch)
+    from src import __main__ as cli
+    real = cli._comments
+
+    def someone_else_claims(*args, **kwargs):
+        ledger.claim(config[2], ledger.SentRecord(
+            scenario="daily-alarm", day=date.fromisoformat(DAY), sent_at=datetime(2026, 9, 7, 8, 0), subject="s",
+            recipients=1, trigger="schedule", job_id="남"))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(cli, "_comments", someone_else_claims)
+
+    assert run(config) == exit_codes.ALREADY_SENT
+    assert mail.sent == [] and read_ledger(config[2]).job_id == "남"
+    assert not list(config[2].glob("*.html"))
+    assert "보내는 중" in capsys.readouterr().out
+
+
+def test_force가_확실히_실패하면_보낸_장부가_남는다(config, monkeypatch):
+    Mail().install(monkeypatch)
+    run(config, "--job-id", "first")
+    Mail(status="error").install(monkeypatch)
+    assert run(config, "--force", "--job-id", "second") == exit_codes.FAILED
+    assert (read_ledger(config[2]).state, read_ledger(config[2]).job_id) == ("sent", "first")
+
+
+# ── 상주 명령 `schedule`도 같은 발행을 거친다 ─────────────────────────────
+
+def forever(config, *extra):
+    root, seeds, out = config
+    path = root / "scenarios" / "daily-alarm.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+    body["schedule"] = {"enabled": True, "kind": "interval", "interval_seconds": 1, "run_on_start": True}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return main(["--config-root", str(root), "--env-file", "/dev/null", "schedule", "--stub-seeds", seeds,
+                 "--out-dir", str(out), "--max-runs", "1", *extra])
+
+
+def test_schedule_명령도_장부를_잡고_이미_보낸_날은_안_보낸다(config, monkeypatch, capsys):
+    mail = Mail().install(monkeypatch)
+    assert forever(config) == 0
+    [path] = (config[2] / "sent").glob("*.json")
+    assert json.loads(path.read_text(encoding="utf-8"))["trigger"] == "schedule"
+    assert forever(config) == 0
+    assert len(mail.sent) == 1 and "이미 보냈다" in capsys.readouterr().out
+
+
+def test_schedule_명령도_빈_리포트를_안_보낸다(config, monkeypatch, capsys):
+    mail = Mail().install(monkeypatch)
+    unreadable(config, "gumi")
+    assert forever(config) == 1
+    assert mail.sent == [] and "1곳 중 1곳" in capsys.readouterr().out

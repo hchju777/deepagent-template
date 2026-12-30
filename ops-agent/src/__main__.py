@@ -698,6 +698,7 @@ def cmd_mail_describe(args, env) -> int:
 
 def cmd_mail_send(args, env) -> int:
     from src.infrastructure.mail_factory import build_mail
+    from src.report.publish import deliver
 
     app = load_app_config(args.config_root, env=env)
     mail = _mail_to(app.mail, args.to)
@@ -713,7 +714,7 @@ def cmd_mail_send(args, env) -> int:
         _out(_preview_shown(sender.preview(subject, body)))
         return 0
 
-    result = _run(sender.send(subject, body))
+    result = _run(deliver(sender, subject, body, clock=_clock(args, env)))
     _out(json.loads(result.model_dump_json()))
     if result.status != "error":
         return 0
@@ -2629,24 +2630,32 @@ async def _schedule_forever(scenarios, args, env, clock) -> int:
 def _job_for(name, scenario, args, env, clock):
     """한 시나리오를 한 번 돌리는 코루틴. **던지지 않는 것이 계약**이다."""
     from src.presentation.report_html import render
+    from src.report import ledger
     from src.report.blocks import build_blocks
-    from src.report.publish import publish
+    from src.report.publish import publish, why_not_send
+    from src.report.window import build_window
 
     async def run() -> tuple[bool, str]:
         today = clock().date()
+        out_dir = _output_dir(args, env)
+        mail = None
+        if not args.no_mail:
+            from src.infrastructure.mail_factory import build_mail
+            mail = build_mail(load_app_config(args.config_root, env=env).mail, clock=clock)
+        sending = mail is not None and not args.dry_run and bool(mail.recipients)
+        day = build_window(scenario.window, today=today).yesterday
+        if sending and ledger.exists(out_dir, name, day):
+            return True, f"{ledger.explain(ledger.read(out_dir, name, day)[0])} — 기준일 {day}"
         facts = await _collect_facts_at(args, env, scenario, today)
+        if sending and (why := why_not_send(facts)):
+            return False, why
         comments = await _comments(args, env, scenario, facts)
         html = render(build_blocks(facts, comments), title=scenario.title,
                       generated_at=clock().strftime("%Y-%m-%d %H:%M"))
 
-        mail = None
-        if not args.no_mail:
-            from src.infrastructure.mail_factory import build_mail
-            mail = build_mail(load_app_config(args.config_root, env=env).mail,
-                              clock=clock)
         published = await publish(html, scenario=scenario, scenario_name=name,
-                                  window=facts.window, output_dir=_output_dir(args, env),
-                                  mail=mail, clock=clock, dry_run=args.dry_run)
+                                  window=facts.window, output_dir=out_dir,
+                                  mail=mail, clock=clock, dry_run=args.dry_run, trigger="schedule")
         detail = " · ".join(published.describe())
         if facts.unavailable:
             detail += f" · 못 읽은 법인 {len(facts.unavailable)}개"
@@ -2722,7 +2731,7 @@ def cmd_report_run(args, env) -> int:
     """
     from src.presentation.report_html import render
     from src.report.blocks import build_blocks
-    from src.report.publish import publish
+    from src.report.publish import publish, why_not_send
 
     from src.report import ledger
     from src.report.window import build_window
@@ -2739,20 +2748,7 @@ def cmd_report_run(args, env) -> int:
     out_dir = _output_dir(args, env)
     sending = not (args.dry_run or args.no_mail)
     if sending and not args.force and ledger.exists(out_dir, name, day):
-        record, problem = ledger.read(out_dir, name, day)
-        print(f"  시나리오: {name}  ({scenario.title})")
-        print(f"  이미 보냈다 — 기준일 {day} 장부: {ledger.path_for(out_dir, name, day)}")
-        if record is not None:
-            print(f"  {record.sent_at:%Y-%m-%d %H:%M} · {record.trigger} · 수신 {record.recipients}명 · {record.subject}")
-        else:
-            print(f"  ⚠  {problem}", file=sys.stderr)
-        print("  다시 보내려면 --force (같은 날 HTML만 다시 보내려면 API의 /report/resend)")
-        return exit_codes.ALREADY_SENT
-
-    facts = _run(_collect_facts(args, env, scenario))
-    comments = _run(_comments(args, env, scenario, facts))
-    html = render(build_blocks(facts, comments), title=scenario.title,
-                  generated_at=_clock(args, env)().strftime("%Y-%m-%d %H:%M"))
+        return _blocked_by_ledger(name, scenario, out_dir, day)
 
     mail = None
     if not args.no_mail:
@@ -2760,12 +2756,27 @@ def cmd_report_run(args, env) -> int:
         mail = build_mail(load_app_config(args.config_root, env=env).mail,
                           clock=_clock(args, env))
 
+    facts = _run(_collect_facts(args, env, scenario))
+    # LLM **전에** 본다. 꺼진 메일(`recipients`가 비어 있다)은 보내는 실행이 아니다 — 그때는 다 못 읽었어도 파일을 만들어 보여 준다.
+    if sending and mail.recipients and (why := why_not_send(facts)):
+        print(f"  시나리오: {name}  ({scenario.title})")
+        for outcome in facts.unavailable:
+            print(f"  ⚠  {outcome.site}: {outcome.error or outcome.reason}", file=sys.stderr)
+        print(f"  ❌ {why}", file=sys.stderr)
+        return exit_codes.FAILED
+
+    comments = _run(_comments(args, env, scenario, facts))
+    html = render(build_blocks(facts, comments), title=scenario.title,
+                  generated_at=_clock(args, env)().strftime("%Y-%m-%d %H:%M"))
+
     # 기간은 `facts`가 들고 있는 것을 쓴다 — 여기서 다시 계산하면 집계한 날과
     # 제목의 날이 갈라질 수 있다(자정 직전에 돌면 실제로 갈라진다).
     published = _run(publish(
         html, scenario=scenario, scenario_name=name, window=facts.window,
         output_dir=out_dir, mail=mail, clock=_clock(args, env),
-        dry_run=args.dry_run))
+        dry_run=args.dry_run, force=args.force, trigger=args.trigger, job_id=args.job_id))
+    if published.already:
+        return _blocked_by_ledger(name, scenario, out_dir, facts.window.yesterday)
 
     print(f"  시나리오: {name}  ({scenario.title})")
     print(f"  제목: {published.subject}")
@@ -2786,17 +2797,6 @@ def cmd_report_run(args, env) -> int:
     if not facts.complete:
         print("  ⚠  표본이 잘렸다 — 본문 숫자는 하한이다", file=sys.stderr)
 
-    sent = published.mail is not None and published.mail.status == "sent"
-    if sent:
-        problem = ledger.write(out_dir, ledger.SentRecord(
-            scenario=name, day=facts.window.yesterday, sent_at=published.mail.sent_at,
-            subject=published.subject, recipients=len(published.mail.recipients),
-            trigger=args.trigger, job_id=args.job_id))
-        if problem:
-            # 메일은 나갔는데 장부가 없다 — 다음에 누가 다시 돌리면 두 통이 된다. 사람이 봐야 하는 실패다.
-            print(f"  ❌ 메일은 나갔는데 장부를 못 썼다 — {problem}", file=sys.stderr)
-            return exit_codes.FAILED
-
     if published.path is not None:
         _keep_recent(out_dir, name, scenario, written=facts.window.yesterday)
 
@@ -2806,9 +2806,25 @@ def cmd_report_run(args, env) -> int:
     if published.mail is not None and published.mail.status == "error":
         # stdout에도 있지만 스케줄의 실패 알림은 stderr **끝**만 싣는다 — 나갔을 수 있다는 말이 거기 없으면 두 통을 보내게 된다.
         print(f"  ❌ 메일 실패 — {published.mail.error}", file=sys.stderr)
+    if published.ledger_error:
+        print(f"  ❌ {published.ledger_error}", file=sys.stderr)
     if published.failed:
         return exit_codes.FAILED
     return exit_codes.WARNING if facts.unavailable else exit_codes.OK
+
+
+def _blocked_by_ledger(name, scenario, out_dir, day) -> int:
+    from src.report import ledger
+
+    record, problem = ledger.read(out_dir, name, day)
+    print(f"  시나리오: {name}  ({scenario.title})")
+    print(f"  {ledger.explain(record)} — 기준일 {day} 장부: {ledger.path_for(out_dir, name, day)}")
+    if record is not None:
+        print(f"  {record.sent_at:%Y-%m-%d %H:%M} · {record.trigger} · 수신 {record.recipients}명 · {record.subject}")
+    else:
+        print(f"  ⚠  {problem}", file=sys.stderr)
+    print("  다시 보내려면 --force (같은 날 HTML만 다시 보내려면 API의 /report/resend)")
+    return exit_codes.ALREADY_SENT
 
 
 def _keep_recent(out_dir, name, scenario, *, written) -> None:

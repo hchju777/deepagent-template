@@ -14,7 +14,8 @@ from uuid import UUID
 import pytest
 
 from src.config.schema_mail import MailConfig
-from src.infrastructure.mail_agent import MAYBE_SENT, AgentMailSender, compose_text, cut_body
+from src.domain.mail import MAYBE_SENT
+from src.infrastructure.mail_agent import AgentMailSender, compose_text, cut_body
 from src.infrastructure.mail_factory import build_mail
 from tests.conftest import T0
 from tests.infrastructure.conftest import (CUT, HANG, MAIL_CLIENT_KEY, MAIL_PASS_KEY, MAIL_USER, answer_event, finished,
@@ -167,7 +168,7 @@ async def test_FAILED는_사유를_담고_나갔을_수_있다고_안_한다(mai
     api_base, recorder = mail_agent
     recorder.steps = [task_event(), status_event("TASK_STATE_WORKING"), status_event("TASK_STATE_FAILED", "수신자를 못 읽었다")]
     result = await _send(api_base, clock)
-    assert result.status == "error" and MAYBE_SENT not in result.error
+    assert result.status == "error" and not result.maybe_sent and MAYBE_SENT not in result.error
     assert "TASK_STATE_FAILED" in result.error and "수신자를 못 읽었다" in result.error
     assert result.recipients == ["ops@example.com", "lead@example.com"] and result.sent_at == T0
 
@@ -190,12 +191,12 @@ async def test_REJECTED도_안_나간_것이다(mail_agent, clock):
     api_base, recorder = mail_agent
     recorder.steps = [task_event("TASK_STATE_REJECTED")]
     result = await _send(api_base, clock)
-    assert "TASK_STATE_REJECTED" in result.error and MAYBE_SENT not in result.error
+    assert "TASK_STATE_REJECTED" in result.error and not result.maybe_sent and MAYBE_SENT not in result.error
 
 
 async def test_연결_실패는_나갔을_수_있다고_안_한다(clock):
     result = await _send("http://127.0.0.1:9", clock)
-    assert result.status == "error" and "ConnectError" in result.error and MAYBE_SENT not in result.error
+    assert result.status == "error" and "ConnectError" in result.error and not result.maybe_sent and MAYBE_SENT not in result.error
 
 
 async def test_TLS_악수에서_시간이_다_가면_안_나간_것이다(clock):
@@ -204,14 +205,14 @@ async def test_TLS_악수에서_시간이_다_가면_안_나간_것이다(clock)
         silent.bind(("127.0.0.1", 0))
         silent.listen()
         result = await _send(f"https://127.0.0.1:{silent.getsockname()[1]}", clock, timeout_s=0.3)
-    assert result.status == "error" and "0.3초" in result.error and MAYBE_SENT not in result.error
+    assert result.status == "error" and "0.3초" in result.error and not result.maybe_sent and MAYBE_SENT not in result.error
 
 
 async def test_401은_error이고_키를_안_담는다(mail_agent, clock):
     api_base, _ = mail_agent
     result = await _send(api_base, clock, pass_key="wrong-key")
     assert result.status == "error" and "HTTP 401" in result.error and "unauthorized" in result.error
-    assert MAYBE_SENT not in result.error and "wrong-key" not in result.error
+    assert not result.maybe_sent and MAYBE_SENT not in result.error and "wrong-key" not in result.error
 
 
 async def test_429는_다음_시각을_UTC로_담고_다시_안_보낸다(mail_agent, clock):
@@ -219,7 +220,7 @@ async def test_429는_다음_시각을_UTC로_담고_다시_안_보낸다(mail_a
     recorder.plain = (429, {"error": {"message": "x" * 900, "nextAccessTime": "2026-Dec-24 05:31:00+0000 UTC"}})
     result = await _send(api_base, clock)
     assert result.status == "error" and "HTTP 429" in result.error and "2026-12-24 05:31:00 UTC" in result.error
-    assert MAYBE_SENT not in result.error and len(recorder.requests) == 1
+    assert not result.maybe_sent and MAYBE_SENT not in result.error and len(recorder.requests) == 1
 
 
 async def test_429의_시각에_시간대가_없으면_UTC로_읽는다(mail_agent, clock):
@@ -237,7 +238,7 @@ async def test_접수_전_JSON_RPC_오류는_안_나간_것이다(mail_agent, cl
     plain = await _send(api_base, clock)
     for result in (streamed, plain):
         assert result.status == "error" and "-32601" in result.error and "Method not found" in result.error
-        assert MAYBE_SENT not in result.error
+        assert not result.maybe_sent and MAYBE_SENT not in result.error
 
 
 # ── 실패 — 나갔는지 모른다 ────────────────────────────────────────────
@@ -245,7 +246,7 @@ async def test_접수_전_JSON_RPC_오류는_안_나간_것이다(mail_agent, cl
 async def _unknown(api_base, recorder, clock, **kw):
     """`error`에 붙임말이 있고, **한 번만** 보냈다 — 다시 보내면 두 통이 간다."""
     result = await _send(api_base, clock, **kw)
-    assert result.status == "error" and MAYBE_SENT in result.error, result.error
+    assert result.status == "error" and result.maybe_sent and MAYBE_SENT in result.error, result.error
     assert len(recorder.requests) == 1, "다시 보냈다"
     return result
 
@@ -326,7 +327,7 @@ async def test_4xx의_본문이_안_끝나도_상태_코드로_판정한다(mail
     api_base, recorder = mail_agent
     recorder.stalled_status = 403
     result = await _send(api_base, clock, timeout_s=0.3)
-    assert result.status == "error" and "HTTP 403" in result.error and MAYBE_SENT not in result.error
+    assert result.status == "error" and "HTTP 403" in result.error and not result.maybe_sent and MAYBE_SENT not in result.error
 
 
 # ── 프록시 ────────────────────────────────────────────────────────────
@@ -339,7 +340,7 @@ async def test_trust_env_proxy가_이_커넥션의_프록시를_정한다(mail_a
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     assert (await _send(api_base, clock, trust_env_proxy=False)).status == "sent"
     through = await _send(api_base, clock)
-    assert through.status == "error" and MAYBE_SENT not in through.error and len(recorder.requests) == 1
+    assert through.status == "error" and not through.maybe_sent and MAYBE_SENT not in through.error and len(recorder.requests) == 1
 
 
 # ── 꺼져 있을 때 ──────────────────────────────────────────────────────
@@ -468,3 +469,22 @@ def test_글자_자리에서_자를_때_태그나_엔티티_중간이면_그_앞
     assert cut_body("<p>" + "가" * 95 + "<br>나", 100) == "<p>" + "가" * 95 + note
     assert cut_body("<p>" + "가" * 94 + "&amp;나", 100) == "<p>" + "가" * 94 + note
     assert cut_body("<p>" + "가" * 92 + "<br>나나나", 100) == "<p>" + "가" * 92 + "<br>나" + note      # 다 들어간 태그는 둔다
+
+
+def test_나갔을_수_있다는_실패에만_붙는다(clock):
+    """보냈다면서 나갔을 수 있다고 하면 장부가 어느 쪽인지 정할 수 없다."""
+    from pydantic import ValidationError
+
+    from src.domain.mail import MailResult
+    base = dict(sent_at=clock(), recipients=[], subject="s")
+    assert MailResult(status="error", error="끊김", **base).maybe_sent is False
+    with pytest.raises(ValidationError):
+        MailResult(status="sent", maybe_sent=True, **base)
+
+
+def test_수신자는_켜져_있을_때만_있다(clock):
+    """발행이 이것으로 "보낼 실행인가"를 안다 — 꺼진 설정에서 장부를 잡으면 안 된다."""
+    on = _cfg("http://127.0.0.1:9")
+    assert AgentMailSender(on, clock=clock).recipients == on.recipients
+    off = on.model_copy(update={"enabled": False})
+    assert AgentMailSender(off, clock=clock).recipients == []

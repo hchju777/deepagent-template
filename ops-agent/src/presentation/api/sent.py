@@ -7,6 +7,7 @@ import json
 from datetime import date, datetime, timedelta
 
 from src.config.loader import load_scenarios
+from src.domain.mail import MAYBE_SENT
 from src.report import ledger
 from src.report.window import build_window
 from src.schedule.cron import next_fire
@@ -41,6 +42,27 @@ def ledger_view(output_dir, name: str, day: date) -> dict | None:
     return json.loads(record.model_dump_json())
 
 
+def blocked_by(output_dir, name: str, day: date) -> dict | None:
+    """장부가 있어 안 보낼 때의 응답(409), 없으면 None."""
+    view = ledger_view(output_dir, name, day)
+    if view is None:
+        return None
+    record, _ = ledger.read(output_dir, name, day)
+    return {"detail": f"{ledger.explain(record)}. 그래도 보내려면 force=true", "ledger": view}
+
+
+def mail_outcome(job) -> str:
+    """`mail send` 작업이 어떻게 끝났는가 — 장부에 적을 결과(`ledger.settle`).
+
+    하위 프로세스라 `MailResult.maybe_sent`를 값으로 못 받는다. 시간 초과로 죽였거나 밖에서 죽었으면(신호 — 종료 코드가 음수) 말을 남길
+    틈이 없었으니 모르는 것이고, 스스로 끝났으면 stderr에 상수를 남긴다.
+    """
+    if job.status == "ok":
+        return "sent"
+    killed = job.status == "timeout" or (job.exit_code is not None and job.exit_code < 0)
+    return "unknown" if killed or MAYBE_SENT in job.stderr else "not_sent"
+
+
 def today_slot(spec, now: datetime) -> datetime | None:
     """오늘 cron이 도는 첫 시각 — 오늘 안 도는 날(주말)이거나 interval이면 None."""
     if spec.kind != "cron":
@@ -70,7 +92,9 @@ def today_status(output_dir, name: str, scenario, *, now: datetime, last: dict |
     fired_today = bool(last and slot and datetime.fromisoformat(last["scheduled"]) >= slot)
     missed = bool(slot and slot <= now and record is None and not fired_today and not firing and not paused)
     after_slot = bool(slot and started_at > slot)
-    shown = {"day": day.isoformat(), "sent": record is not None, "ledger": record,
+    # 깨진 장부는 `state`가 없다 — 있던 장부는 보낸 것으로 본다(안 보내는 쪽).
+    sent = record is not None and record.get("state", "sent") == "sent"
+    shown = {"day": day.isoformat(), "sent": sent, "ledger": record,
              "slot": slot.isoformat() if slot else None, "missed": missed,
              "app_started_at": started_at.isoformat(), "started_after_slot": after_slot}
     if missed and after_slot:

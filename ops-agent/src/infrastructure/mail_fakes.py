@@ -17,6 +17,10 @@ class RecordingMailSender(MailPort):
         self._clock = clock
         self.sent: list[dict] = []
 
+    @property
+    def recipients(self) -> list[str]:
+        return list(self._cfg.recipients) if self._cfg.enabled else []
+
     def describe(self) -> str:
         return f"(기록만) {self._cfg.describe()}"
 

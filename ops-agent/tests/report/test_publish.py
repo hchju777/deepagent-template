@@ -9,11 +9,12 @@ from datetime import date, datetime
 import pytest
 
 from src.config.schema_mail import MailConfig
-from src.domain.mail import MailPort, MailResult
+from src.domain.mail import MAYBE_SENT, MailPort, MailResult
 from src.infrastructure.mail_fakes import RecordingMailSender
 from src.report import ledger
 from src.config.schema_report import WindowSpec
-from src.report.publish import output_path, preview_path, publish, subject_for, subject_for_day
+from src.report.publish import (output_path, preview_path, publish, subject_for, subject_for_day,
+                                why_not_send)
 
 from tests.support import YESTERDAY, scenario
 
@@ -27,27 +28,39 @@ ENABLED = MailConfig(enabled=True, recipients=["ops@example.com"],
 FIXED = lambda: datetime(2026, 9, 7, 8, 0)          # noqa: E731
 
 
-async def _publish(tmp_path, window, *, mail=None, dry_run=False):
-    return await publish(HTML, scenario=scenario(), scenario_name="daily-alarm",
+async def _publish(tmp_path, window, *, mail=None, dry_run=False, html=HTML, **claim):
+    return await publish(html, scenario=scenario(), scenario_name="daily-alarm",
                          window=window, output_dir=tmp_path / "output", mail=mail,
-                         clock=FIXED, dry_run=dry_run)
+                         clock=FIXED, dry_run=dry_run, **claim)
+
+
+def _ledger(tmp_path):
+    record, problem = ledger.read(tmp_path / "output", "daily-alarm", YESTERDAY)
+    assert problem is None, problem
+    return record
 
 
 class WatchingMail(RecordingMailSender):
-    """`send`가 불린 **그 순간** 파일이 이미 있었는지를 기록한다."""
+    """`send`가 불린 **그 순간** 파일과 장부가 어땠는지를 기록한다."""
 
     def __init__(self, cfg, *, clock, path):
         super().__init__(cfg, clock=clock)
         self._path = path
         self.file_existed_at_send: bool | None = None
+        self.ledger_at_send = None
 
     async def send(self, subject, body):
         self.file_existed_at_send = self._path.exists()
+        self.ledger_at_send, _ = ledger.read(self._path.parent, "daily-alarm", YESTERDAY)
         return await super().send(subject, body)
 
 
 class BrokenMail(MailPort):
     """계약을 어기고 **던지는** 어댑터. 최외곽 방어선이 실제로 있는지 본다."""
+
+    @property
+    def recipients(self):
+        return ["ops@example.com"]
 
     def describe(self):
         return "(깨진 대역)"
@@ -63,10 +76,12 @@ class BrokenMail(MailPort):
 
 
 class FailingMail(RecordingMailSender):
+    maybe_sent = False
+
     async def send(self, subject, body):
         return MailResult(status="error", sent_at=self._clock(),
                           recipients=list(self._cfg.recipients), subject=subject,
-                          error="HTTP 503")
+                          error="HTTP 503", maybe_sent=self.maybe_sent)
 
 
 # ── 순서: 파일이 먼저 ─────────────────────────────────────────────────
@@ -184,7 +199,7 @@ async def test_장부가_있어도_보내는_실행은_그_이름에_쓴다(tmp_
     """`--force` — 새로 만들어 보내는 것이 그날의 HTML이 된다. 보낸 것과 파일이 같아야 resend가 맞다."""
     sent = _already_sent(tmp_path)
 
-    published = await _publish(tmp_path, window, mail=RecordingMailSender(ENABLED, clock=clock))
+    published = await _publish(tmp_path, window, mail=RecordingMailSender(ENABLED, clock=clock), force=True)
 
     assert published.path == sent and sent.read_text(encoding="utf-8") == HTML
     assert not preview_path(tmp_path / "output", "daily-alarm", YESTERDAY).exists()
@@ -201,8 +216,8 @@ async def test_장부가_없으면_안_보내는_실행도_그_이름에_쓴다(
 async def test_파일을_못_쓰면_값으로_돌아오고_메일은_그래도_간다(tmp_path, window, clock):
     """파일은 보관이고 메일이 목적이다 — 디스크가 가득 찼다고 발송을 멈추면
     사람이 오늘 리포트를 아예 못 본다. 대신 `failed`로 시끄럽게 말한다."""
-    blocked = tmp_path / "output"
-    blocked.write_text("이 자리는 파일이다", encoding="utf-8")   # mkdir이 실패한다
+    # HTML 자리만 막는다 — output을 통째로 막으면 장부도 못 잡아 안 보내는 것이 맞다.
+    output_path(tmp_path / "output", "daily-alarm", window).mkdir(parents=True)
     mail = RecordingMailSender(ENABLED, clock=clock)
 
     published = await _publish(tmp_path, window, mail=mail)
@@ -211,6 +226,134 @@ async def test_파일을_못_쓰면_값으로_돌아오고_메일은_그래도_�
     assert published.failed
     assert len(mail.sent) == 1, "파일 실패가 발송까지 막았다"
     assert "파일을 쓰지 못했다" in "\n".join(published.describe())
+
+
+# ── 보내기 직전에 장부를 잡는다 ───────────────────────────────────────
+
+async def test_보내는_순간_장부는_이미_claimed다(tmp_path, window, clock):
+    """보낸 뒤에 쓰면 보내다 죽었을 때 아무 기록이 없다 — 다시 돌리면 또 나간다."""
+    mail = WatchingMail(ENABLED, clock=clock, path=output_path(tmp_path / "output", "daily-alarm", window))
+
+    await _publish(tmp_path, window, mail=mail, trigger="schedule", job_id="j7")
+
+    at_send = mail.ledger_at_send
+    assert (at_send.state, at_send.trigger, at_send.job_id, at_send.recipients) == ("claimed", "schedule", "j7", 1)
+    assert at_send.subject == mail.sent[0]["subject"]
+    assert _ledger(tmp_path).state == "sent"
+
+
+async def test_둘이_같이_발행해도_하나만_보내고_진_쪽은_HTML도_안_쓴다(tmp_path, window, clock):
+    """진 쪽이 HTML을 쓰면 이긴 쪽이 **보낸** 것이 다른 숫자로 덮이고, resend가 그것을 보낸다."""
+    import asyncio
+    sending, go = asyncio.Event(), asyncio.Event()
+
+    class SlowMail(RecordingMailSender):
+        async def send(self, subject, body):
+            sending.set()
+            await go.wait()
+            return await super().send(subject, body)
+
+    mail = SlowMail(ENABLED, clock=clock)
+    first = asyncio.create_task(_publish(tmp_path, window, mail=mail, html="<p>먼저</p>"))
+    await sending.wait()
+    second = await _publish(tmp_path, window, mail=mail, html="<p>나중</p>")
+    go.set()
+    first = await first
+
+    assert len(mail.sent) == 1 and "먼저" in __import__("json").loads(mail.sent[0]["text"])["body"]
+    assert second.already and second.mail is None and second.path is None and not second.failed
+    assert not first.already and first.path.read_text(encoding="utf-8") == "<p>먼저</p>"
+    assert _ledger(tmp_path).state == "sent"
+
+
+async def test_장부를_못_쓰면_안_보내고_파일은_남긴다(tmp_path, window, clock):
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "sent").write_text("폴더 자리에 파일", encoding="utf-8")
+    mail = RecordingMailSender(ENABLED, clock=clock)
+
+    published = await _publish(tmp_path, window, mail=mail)
+
+    assert mail.sent == [] and published.mail is None
+    assert published.failed and not published.already
+    assert "장부를 못 써서" in "\n".join(published.describe())
+    assert published.path.read_text(encoding="utf-8") == HTML
+
+
+# ── 결과대로 장부를 적는다 ────────────────────────────────────────────
+
+async def test_나갔는지_모르면_unknown이고_다음_발행은_안_보낸다(tmp_path, window, clock):
+    mail = FailingMail(ENABLED, clock=clock)
+    mail.maybe_sent = True
+    assert (await _publish(tmp_path, window, mail=mail)).failed
+    assert _ledger(tmp_path).state == "unknown"
+
+    again = RecordingMailSender(ENABLED, clock=clock)
+    assert (await _publish(tmp_path, window, mail=again)).already and again.sent == []
+
+
+async def test_확실히_안_나갔으면_장부가_없고_다음_발행이_보낸다(tmp_path, window, clock):
+    await _publish(tmp_path, window, mail=FailingMail(ENABLED, clock=clock))
+    assert _ledger(tmp_path) is None
+
+    again = RecordingMailSender(ENABLED, clock=clock)
+    assert not (await _publish(tmp_path, window, mail=again)).failed and len(again.sent) == 1
+
+
+async def test_force가_확실히_실패하면_원래_장부가_남는다(tmp_path, window, clock):
+    _already_sent(tmp_path)
+    await _publish(tmp_path, window, mail=FailingMail(ENABLED, clock=clock), force=True, job_id="j2")
+    assert (_ledger(tmp_path).state, _ledger(tmp_path).job_id) == ("sent", "j1")
+
+
+async def test_발송_중_예외는_나갔는지_모르는_것이다(tmp_path, window):
+    """어디서 던졌는지 모른다 — 안 나갔다고 단정하면 다음 실행이 두 통째를 보낸다."""
+    published = await _publish(tmp_path, window, mail=BrokenMail())
+    assert published.mail.maybe_sent is True and MAYBE_SENT in published.mail.error
+    assert _ledger(tmp_path).state == "unknown"
+
+
+async def test_메일이_꺼져_있으면_장부를_안_잡는다(tmp_path, window, clock):
+    await _publish(tmp_path, window, mail=RecordingMailSender(MailConfig(enabled=False), clock=clock))
+    assert not (tmp_path / "output" / "sent").exists()
+
+
+async def test_보냈는데_결과를_못_적으면_실패로_말하고_claimed로_남는다(tmp_path, window, clock, monkeypatch):
+    from pathlib import Path
+
+    def refuse(self, target): raise PermissionError("잠김")
+    monkeypatch.setattr(Path, "replace", refuse)
+    mail = RecordingMailSender(ENABLED, clock=clock)
+
+    published = await _publish(tmp_path, window, mail=mail)
+
+    assert len(mail.sent) == 1 and published.failed
+    assert "메일은 나갔는데" in published.ledger_error and "잠김" in published.ledger_error
+    assert _ledger(tmp_path).state == "claimed"
+
+
+# ── 보낼 만큼 읽었는가 ────────────────────────────────────────────────
+
+def _facts(window, *statuses):
+    from src.report.facts import Facts, SiteOutcome
+    spec = scenario()
+    return Facts(window=window, source=spec.source, thresholds=spec.thresholds, rows=(),
+                 sites=tuple(SiteOutcome(gbm="mx", fct=f"f{n}", status=status) for n, status in enumerate(statuses)))
+
+
+@pytest.mark.parametrize("statuses,sends", [
+    (["ok"], True), (["ok", "ok", "error"], True), (["ok"] * 27 + ["error"], True),
+    (["ok", "skipped", "skipped", "skipped"], True),        # 설정으로 뺀 법인은 안 센다
+    (["error"], False), (["error"] * 3, False),
+    (["ok", "error"], False),                               # 딱 절반도 막는다
+    (["ok", "error", "skipped", "skipped"], False),         # 뺀 법인이 못 읽은 비율을 묽게 하지 않는다
+    (["skipped", "skipped"], False), ([], False)])
+def test_읽은_법인이_없거나_절반_이상_못_읽었으면_안_보낸다(window, statuses, sends):
+    why = why_not_send(_facts(window, *statuses))
+    assert (why is None) == sends, why
+
+
+def test_안_보내는_이유에_수가_있다(window):
+    assert "3곳 중 2곳" in why_not_send(_facts(window, "ok", "error", "error", "skipped"))
 
 
 # ── 제목과 파일 이름의 기준일 ─────────────────────────────────────────

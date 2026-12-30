@@ -1,4 +1,4 @@
-"""앱 안 스케줄러 — lifespan의 asyncio 태스크 하나.
+"""앱 안 스케줄러 — lifespan의 asyncio 태스크 둘(발사하는 것, 5분마다 보는 것).
 
 기존 `src/schedule`(cron 파서·`run_all`)을 **그대로** 돌린다 — 시각 계산, 밀린 슬롯 건너뛰기, "발사 하나가 실패해도
 루프는 안 죽는다"를 다시 만들지 않는다. 바뀌는 것은 잡이 하는 일뿐이다: 리포트를 앱 안에서 조립하지 않고 작업
@@ -22,19 +22,30 @@
 결과(보냄·실패·안 보냄과 이유)는 최근 결과의 `notify`에 남는다 — 알림을 못 보낸 것도 사람이 알아야 한다.
 app.json은 그때 읽는다(시나리오와 달리) — 알림 받을 사람을 고치려고 스케줄을 다시 띄울 필요는 없다.
 
+장부(`src/report/ledger.py`)도 같이 본다. 나갔는지 모르는 날이면 "받은 편지함 먼저 확인"부터 말하고, 그 실행이 잡은 채 죽은
+장부(`claimed`)는 알린 뒤 `unknown`으로 바꾼다.
+
+## 5분마다 본다(`watch.py`)
+
+끝나지 않아서 실패 알림이 못 가는 날 둘 — 15분 넘게 보내는 중인 장부, 슬롯 뒤 40분이 지나도 장부가 없는 날. 같은 `notify_to`로,
+같은 날 것(시나리오·기준일)은 달력 하루에 한 번만 시도한다. 실패 알림이 **실제로 간** 날은 뺀다 — 못 간 날은 리포트도 알림도 없었으니
+여기서 한 번 더 시도한다. 작업이 돌고 있으면 그 작업이 지금 그 장부를 쓰는 중일 수 있어 다음 번에 본다.
+
 ## 시나리오는 뜰 때 한 번 읽는다
 
 config가 바뀌면 컨테이너를 다시 띄운다(배포). 돌다가 다시 읽으면 반쯤 고친 파일을 읽는 순간이 생긴다.
 """
 import asyncio
-import contextlib
 from pathlib import Path
+from typing import Callable
 
 from src.config.loader import ConfigError, load_app_config, load_scenarios
 from src.domain.base import Clock
+from src.presentation.api import watch
 from src.presentation.api.jobs import REPORT_S, SHORT_S, Job, JobRunner
-from src.presentation.api.notify import NOTIFY_ON, compose
+from src.presentation.api.notify import NOTIFY_ON, compose, compose_missing, compose_stuck
 from src.presentation.api.sent import report_day
+from src.report import ledger
 from src.schedule.runner import Fire, Sleeper, run_all, wait_or_stop
 from src.schedule.runner import Job as ScheduleJob
 
@@ -43,15 +54,19 @@ _STOP_GRACE_S = 5.0
 
 
 class ApiScheduler:
-    def __init__(self, *, config_root: Path, runner: JobRunner, clock: Clock, env: dict[str, str] | None = None,
-                 sleeper: Sleeper = wait_or_stop):
+    def __init__(self, *, config_root: Path, runner: JobRunner, clock: Clock, output_dir: Callable[[], Path],
+                 env: dict[str, str] | None = None, sleeper: Sleeper = wait_or_stop,
+                 watch_sleeper: Sleeper = wait_or_stop):
         self._config_root = config_root
         self._env = env or {}
         self._runner = runner
         self._clock = clock
+        self._output_dir = output_dir
         self._sleeper = sleeper
+        self._watch_sleeper = watch_sleeper
         self._scenarios: dict = {}
         self._task: asyncio.Task | None = None
+        self._watch_task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._error: str | None = None
         self._paused = False
@@ -60,6 +75,11 @@ class ApiScheduler:
         self._last: dict[str, dict] = {}
         self._firing: set[str] = set()
         self._notified: dict[str, object] = {}         # 시나리오 → 알림을 시도한 날(달력)
+        self._told: set[tuple] = set()                 # (시나리오, 기준일) — 알림이 실제로 간 날
+        self._tried: dict[tuple, object] = {}          # (시나리오, 기준일) → 5분마다 보는 쪽이 알리기를 시도한 날(달력)
+        self._watched: dict[str, dict] = {}            # 시나리오 → 그 시도의 마지막 결과
+        self._watched_at: str | None = None
+        self._watch_error: str | None = None
 
     # ── 수명 ──────────────────────────────────────────────────────────
 
@@ -73,20 +93,18 @@ class ApiScheduler:
             return
         self._stop = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._loop())
+        self._watch_task = asyncio.get_running_loop().create_task(self._watch_loop())
 
     async def stop(self) -> None:
         self._stop.set()
-        if self._task is None:
+        tasks = [task for task in (self._task, self._watch_task) if task is not None]
+        if not tasks:
             return
-        try:
-            await asyncio.wait_for(asyncio.shield(self._task), _STOP_GRACE_S)
-        except asyncio.TimeoutError:
+        _, waiting = await asyncio.wait(tasks, timeout=_STOP_GRACE_S)
+        for task in waiting:
             # 리포트 작업을 기다리는 중이면 여기 온다. 작업 자체는 실행기 것이라 같이 죽이지 않는다.
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-        except Exception:                                          # noqa: BLE001
-            pass
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def alive(self) -> bool:
         return self._task is not None and not self._task.done()
@@ -150,31 +168,88 @@ class ApiScheduler:
             today = self._clock().date()
             if self._notified.get(name) == today:
                 return {"status": "skipped", "why": "오늘 이미 알렸다 — 시나리오마다 하루 한 통"}
-            try:
-                mail = load_app_config(self._config_root, env=self._env).mail
-            except Exception as exc:                               # noqa: BLE001
-                return {"status": "failed", "why": f"app.json을 못 읽었다 — {exc}"}
-            if not mail.enabled:
-                # 꺼져 있으면 `mail send`가 건너뛰고도 0으로 끝난다 — '보냈다'로 남으면 거짓말이다.
-                return {"status": "skipped", "why": "mail.enabled=false"}
-            if not mail.notify_to:
-                return {"status": "skipped", "why": "mail.notify_to가 비어 있다"}
+            to, why_not = self._notify_to()
+            if why_not:
+                return why_not
             scenario = self._scenarios[name]
-            subject, body = compose(name=name, scenario=scenario, day=report_day(scenario, failed.started_at.date()),
-                                    job=failed)
+            day = report_day(scenario, failed.started_at.date())
+            output_dir = self._output_dir()
+            record, problem = ledger.read(output_dir, name, day)
+            state = record.state if record else "깨짐" if problem else None
             self._notified[name] = today
-            # `--to`는 config 수신자를 **덮는다** — 실패 알림이 리포트 수신자 전원에게 가지 않는다. 장부는 안 쓴다(`mail send`).
-            argv = ["mail", "send", *[f"--to={address}" for address in mail.notify_to],
-                    f"--subject={subject}", f"--body={body}"]
-            job = await self._submit_when_free(argv, self._runner.new_id(), timeout_s=SHORT_S)
-            await job.done.wait()
-            if job.status == "ok":
-                return {"status": "sent", "to": len(mail.notify_to), "job_id": job.id, "at": self._clock().isoformat()}
-            why = next((line for line in reversed(job.stderr.splitlines()) if line.strip()), "")
-            return {"status": "failed", "to": len(mail.notify_to), "job_id": job.id,
-                    "why": f"{job.status} (종료 코드 {job.exit_code}) — {why}".rstrip(" —")}
+            told = await self._deliver(to, *compose(name=name, scenario=scenario, day=day, job=failed, state=state))
+            if told["status"] == "sent":
+                self._told.add((name, day))
+                # 남이 잡은 장부는 그쪽이 지금 보내는 중일 수 있다 — 이 실행이 잡은 채 죽은 것만 바꾼다.
+                if record is not None and record.state == "claimed" and record.job_id == failed.id:
+                    ledger.mark_unknown(output_dir, record)
+            return told
         except Exception as exc:                                   # noqa: BLE001
             return {"status": "failed", "why": f"{type(exc).__name__}: {exc}"}
+
+    def _notify_to(self) -> tuple[list[str], dict | None]:
+        """(알릴 대상, 못 알리는 이유)."""
+        try:
+            mail = load_app_config(self._config_root, env=self._env).mail
+        except Exception as exc:                                   # noqa: BLE001
+            return [], {"status": "failed", "why": f"app.json을 못 읽었다 — {exc}"}
+        if not mail.enabled:
+            # 꺼져 있으면 `mail send`가 건너뛰고도 0으로 끝난다 — '보냈다'로 남으면 거짓말이다.
+            return [], {"status": "skipped", "why": "mail.enabled=false"}
+        if not mail.notify_to:
+            return [], {"status": "skipped", "why": "mail.notify_to가 비어 있다"}
+        return list(mail.notify_to), None
+
+    async def _deliver(self, to: list[str], subject: str, body: str) -> dict:
+        # `--to`는 config 수신자를 **덮는다** — 알림이 리포트 수신자 전원에게 가지 않는다. 장부는 안 쓴다(`mail send`).
+        argv = ["mail", "send", *[f"--to={address}" for address in to], f"--subject={subject}", f"--body={body}"]
+        job = await self._submit_when_free(argv, self._runner.new_id(), timeout_s=SHORT_S)
+        await job.done.wait()
+        if job.status == "ok":
+            return {"status": "sent", "to": len(to), "job_id": job.id, "at": self._clock().isoformat()}
+        why = next((line for line in reversed(job.stderr.splitlines()) if line.strip()), "")
+        return {"status": "failed", "to": len(to), "job_id": job.id,
+                "why": f"{job.status} (종료 코드 {job.exit_code}) — {why}".rstrip(" —")}
+
+    # ── 5분마다 보기 ───────────────────────────────────────────────────
+
+    async def _watch_loop(self) -> None:
+        while not await self._watch_sleeper(watch.EVERY_S, self._stop):
+            try:
+                await self._watch_once()
+                self._watch_error = None
+            except Exception as exc:                               # noqa: BLE001
+                # 여기서 죽으면 아무도 안 보는 날을 아무도 안 보게 된다 — 이유를 남기고 다음 번에 또 본다.
+                self._watch_error = f"{type(exc).__name__}: {exc}"
+
+    async def _watch_once(self) -> None:
+        now = self._clock()
+        self._watched_at = now.isoformat()
+        if self._runner.running() is not None:
+            return
+        output_dir = self._output_dir()
+        for trouble in watch.find(output_dir, self._wanted(), now):
+            key = (trouble.name, trouble.day)
+            # 발사 중이면(리포트가 끝나고 실패 알림을 넣기 직전) 그쪽이 알린다.
+            if key in self._told or trouble.name in self._firing or self._tried.get(key) == now.date():
+                continue
+            to, told = self._notify_to()
+            if told is None:
+                self._tried[key] = now.date()
+                told = await self._deliver(to, *self._compose_trouble(trouble))
+            if told["status"] == "sent":
+                if trouble.kind == "stuck":
+                    ledger.mark_unknown(output_dir, trouble.record)
+                else:
+                    self._told.add(key)
+            self._watched[trouble.name] = {"kind": trouble.kind, "day": trouble.day.isoformat(), **told}
+
+    def _compose_trouble(self, trouble: watch.Trouble) -> tuple[str, str]:
+        scenario = self._scenarios.get(trouble.name)
+        if trouble.kind == "stuck":
+            return compose_stuck(scenario=scenario, record=trouble.record)
+        return compose_missing(name=trouble.name, scenario=scenario, day=trouble.day, slot=trouble.slot,
+                               started_at=self._anchor, paused=self._paused)
 
     async def _submit_when_free(self, argv: list[str], job_id: str, *, timeout_s: float) -> Job:
         while True:
@@ -225,6 +300,7 @@ class ApiScheduler:
                          "kind": spec.kind, "cron": spec.cron if spec.kind == "cron" else None,
                          "schedule": spec.describe(),
                          "next_run": upcoming.isoformat() if upcoming else None,
-                         "last": self._last.get(name)})
+                         "last": self._last.get(name), "watch": self._watched.get(name)})
         return {"running": self.alive(), "paused": self._paused,
-                "error": None if self.alive() else self.why_dead(), "scenarios": rows}
+                "error": None if self.alive() else self.why_dead(),
+                "watched_at": self._watched_at, "watch_error": self._watch_error, "scenarios": rows}

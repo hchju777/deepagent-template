@@ -21,6 +21,11 @@ from pydantic import model_validator
 from src.domain.base import StrictModel
 
 
+# 나갔는지 모르는 실패의 사유에 붙는 말. 코드는 `MailResult.maybe_sent`로 가른다 — 이 말은 사람과, 결과를 값으로 못 받는 쪽(`mail send`를 하위
+# 프로세스로 띄우는 API)이 stderr에서 읽는다.
+MAYBE_SENT = "메일이 나갔을 수 있다. 받은 편지함 확인"
+
+
 class MailResult(StrictModel):
     """한 번 보낸 결과. 성공·실패·건너뜀이 이 한 타입이다."""
 
@@ -28,8 +33,9 @@ class MailResult(StrictModel):
     sent_at: datetime
     recipients: list[str]        # **실제로** 보낸 대상 (config에서 온 것)
     subject: str
-    # 안 나간 것이 확실한 실패와 **나갔는지 모르는** 실패가 글로 갈린다 — 다시 보내기 전에 받은 편지함을 볼지가 여기 달렸다.
     error: str | None = None
+    # 실패했지만 **나갔을 수 있는가**. False면 안 나간 것이 확실하다 — 발송 장부를 지워 다시 보내게 할지가 여기 달렸다.
+    maybe_sent: bool = False
     # Agent가 한 답. 완료 응답이 도착을 보장하지 않으므로 남긴다 — 못 받았다는 말이 나오면 여기서부터 찾는다.
     response: Any = None
     reason: str | None = None    # skipped일 때 왜 건너뛰었는가
@@ -42,6 +48,8 @@ class MailResult(StrictModel):
             raise ValueError("status=skipped면 reason이 필요하다")
         if self.status == "sent" and self.error:
             raise ValueError("status=sent면 error가 없어야 한다")
+        if self.maybe_sent and self.status != "error":
+            raise ValueError("maybe_sent는 실패(status=error)에만 붙는다")
         return self
 
 
@@ -55,6 +63,11 @@ class MailPort(ABC):
         인자로 받으면 호출부가 정할 수 있게 되고, 그 호출부에는 LLM이 만든
         문자열이 흘러든다. 수신자를 바꿀 수 있는 경로를 애초에 만들지 않는다.
         """
+
+    @property
+    @abstractmethod
+    def recipients(self) -> list[str]:
+        """지금 보내면 갈 대상. **꺼져 있으면 비어 있다**(`send`가 skipped를 낸다) — 발행은 이것으로 보내는 실행인지 안다."""
 
     @abstractmethod
     def full_subject(self, key: str) -> str:
