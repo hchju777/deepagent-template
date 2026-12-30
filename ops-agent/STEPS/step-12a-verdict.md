@@ -2893,3 +2893,16 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - 실제 소비자 확인: 진짜 uvicorn에 curl로(값 있음·없음), Chromium으로. 로그인한 브라우저에서 **남의 페이지의 폼**이 정지를 보내면 인증이 실려 오고(그래서 Origin을 본다) 403이다. 같은 곳의
   POST는 200. uvicorn 로그에 값이 없다. FastAPI 0.115.0에서도 통과.
 - 테스트 먼저(RED → GREEN). 스윕 +30(1943) — 전체 1943개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
+
+#### 1-1 (12-30) ✅ — 조립을 한 곳으로, 서로 import 금지 (사람 요청 12-30)
+
+- `case walk`와 `case investigate`가 코드 + 어댑터 조립을 각자 갖고 있었고, `__main__`에 있어 도구 서버가 쓸 수 없었다. 요청·코드 확인은 [review-12a-4.md](review-12a-4.md).
+- `src/toolkit/assemble.py`: `build_code`·`code_if_ready`·`resolved_commits`·`flow_graph_if_fresh`(전에는 `__main__`에서 밑줄을 단 이름 — 앞 절들의 `_code_if_ready`가 이것이다. 본문은
+  글자까지 같다)와 `open_site` → `SiteTools`. 두 명령은 `open_site`만 부르고, `code` 명령들은 `build_code`·`resolved_commits`를 여기서 가져다 쓴다.
+- `SiteTools.code`는 `code_if_ready`의 답이다. 가짜 데이터에 `code` 절이 있으면 `adapters.code`는 대본인데 `SiteTools.code`는 None일 수 있다 — 전부터 걷기는 진짜 코드만 걸었다.
+- `tests/domain/test_layering.py`: 재료(toolkit·infrastructure·knowledge·config·domain)와 쓰는 쪽(application·patrol·report·schedule·presentation)은 서로 import하지 않는다(쓰는 쪽은 `config`·`domain`만).
+  함수 안의 import, `from src import boot`, 상대 import도 본다. 새 폴더는 어느 쪽인지 정해야 통과한다. 예외 7개는 `KNOWN`에 — 늘리지 않고, 고치면 거기서도 지운다.
+- `boot`를 import해도 되는 것은 `__main__` 하나다(맨 바깥 경계라 규칙의 대상이 아니다). 예외 7개에 안 센다.
+- 고치기 전 사본과 견줬다: `report aggregate`는 바이트까지 같고 `report render` HTML은 "생성" 시각만 다르다. `case walk`(측정판 17가지 × 대상 2, `--key` 1)와 `case investigate`(LLM만 대본, 3가지, 트레이스
+  파일까지)는 시각·걸린 시간만 다르다. `assemble`만 import하면 `src` 안에서 `config`·`domain`·`infrastructure`만 따라온다.
+- 테스트 먼저(RED → GREEN). 스윕 +27(1970), 옮긴 코드를 가리키던 9개는 새 파일로, 두 명령의 조립 줄을 끼고 있던 2개는 새 줄로 — 새 27개는 RED, 전체는 도는 중.

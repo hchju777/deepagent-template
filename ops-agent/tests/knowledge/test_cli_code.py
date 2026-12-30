@@ -460,7 +460,7 @@ def test_코드가_없어도_조사가_죽지_않는다(tmp_path, monkeypatch):
     여기서 던지면 코드와 무관한 조사까지 통째로 못 돈다. 대신 비어 있으면
     `code.*`가 목록에도 예시에도 안 나가므로 리드가 없는 문을 두드릴 일도 없다.
     """
-    from src.__main__ import _code_if_ready
+    from src.toolkit.assemble import code_if_ready as _code_if_ready
     from src.config.loader import load_site_config
 
     clock = lambda: None                                          # noqa: E731
@@ -484,7 +484,7 @@ def test_코드가_없어도_조사가_죽지_않는다(tmp_path, monkeypatch):
 def test_지식이_있으면_서비스_이름이_나온다(tmp_path):
     """비어 있는 것과 **못 읽은 것**을 같은 답으로 뭉개면, 지식을 제대로 적어
     뒀는데도 리드가 코드를 못 보는 상태를 아무도 못 찾는다."""
-    from src.__main__ import _code_if_ready
+    from src.toolkit.assemble import code_if_ready as _code_if_ready
     from src.config.loader import load_site_config
 
     url = "https://git.example.com/team/dt-core"
@@ -570,7 +570,7 @@ def test_code_graph가_배포_커밋에_그래프를_박는다(tmp_path, monkeyp
 
 def test_조사에는_배포_커밋과_같은_그래프만_실린다(tmp_path, monkeypatch, capsys):
     """없음·낡음은 같은 취급(None)이다 — 낡은 배선을 리드가 믿으면 떠 있지도 않은 코드를 본다."""
-    from src.__main__ import _flow_graph_if_fresh
+    from src.toolkit.assemble import flow_graph_if_fresh as _flow_graph_if_fresh
 
     monkeypatch.setenv("GRAPHIFY_BIN", str(tmp_path / "없는-graphify"))
     config_root = _flow_tree(tmp_path)
@@ -587,7 +587,7 @@ def test_조사에는_배포_커밋과_같은_그래프만_실린다(tmp_path, m
 def test_조사에는_신선한_번들의_심볼_인덱스도_실리고_낡으면_같이_빠진다(tmp_path, monkeypatch, capsys):
     """6d-1 — 역질문(`code.callers`·`code.uses`)은 그래프와 같은 번들의 인덱스를 읽는다. 낡은 번들은 둘 다 None,
     인덱스만 없는 옛 번들은 그래프는 싣되 인덱스 없음을 말한다(그러면 역질문이 목록에서 빠진다)."""
-    from src.__main__ import _code_if_ready
+    from src.toolkit.assemble import code_if_ready as _code_if_ready
     from src.config.loader import load_site_config
 
     monkeypatch.setenv("GRAPHIFY_BIN", str(tmp_path / "없는-graphify"))
@@ -854,7 +854,7 @@ def _two_site_tree(tmp_path):
 def test_code_graph는_GBM_하나에_번들을_만들고_사이트는_덮은_값만_적는다(tmp_path, monkeypatch, capsys, clock):
     """사이트당 20분이던 것의 답. 인덱스·사슬·오버레이는 GBM 층 값으로 한 번, 사이트 층은 git 없이 스냅샷에서
     병합해 다른 값만 `sites/<fct>.json`에."""
-    from src.__main__ import _code_if_ready
+    from src.toolkit.assemble import code_if_ready as _code_if_ready
     from src.config.loader import load_site_config
     from src.infrastructure.git_reader import RealCodeReader
     from src.knowledge import flow
@@ -950,7 +950,7 @@ def test_code_graph는_graphify를_레포_병렬_길로_돌리고_config_순서�
 
 
 def test_사이트_파일이_없으면_GBM_값_그대로_싣고_말한다(tmp_path, monkeypatch, capsys):
-    from src.__main__ import _code_if_ready
+    from src.toolkit.assemble import code_if_ready as _code_if_ready
     from src.config.loader import load_site_config
     from src.knowledge import flow
 

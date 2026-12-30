@@ -5,6 +5,34 @@
 
 아래쪽 `(옛 글)` 절은 이 파일을 만들기 전에 측정 기록 안에 적어 두었던 측정 안내("… 측정 #N에서 볼 것")를 옮겨 모은 것이다(11-04 요청). 기록은 그 자리에도 그대로 있다.
 
+## 1-1 — 조립을 한 곳으로 회신 (12-30)
+
+[1-1 회신 — 1~6 적용 완료]
+
+테스트는 `2540 passed, 1 skipped`, 실패 2개입니다. 실패 2개(`test_llm_adapters`의 스트리밍 시험)는 전부터 있던 것이고 이 작업과 무관합니다. RED 스윕은 새 27개가 모두 빨갛고, 전체 1970개는 도는 중입니다.
+
+완료 기준
+- `report aggregate`: 같은 `--stub-seeds`·`--today`로 고치기 전과 바이트까지 같습니다.
+- `report render`: HTML에서 "생성" 시각만 다릅니다.
+- 예외 목록: 7개입니다.
+- 추가로 본 것: 실제로 바뀐 것은 `case walk`와 `case investigate`라 그 출력도 견줬습니다(걷기 35번, 조사 3번, 트레이스 파일 포함). 시각과 걸린 시간만 다릅니다.
+
+예외 7개 (파일 → 모듈)
+- `application/briefing.py` → `knowledge.flow`
+- `config/schema_schedule.py` → `schedule.cron`
+- `presentation/api/diag_llm.py`, `presentation/api/routes_diag.py` → `infrastructure.tls`
+- `presentation/calls_html.py` → `knowledge.index`, `knowledge.query`
+- `report/collect.py` → `infrastructure.factory` (함수 안)
+
+정한 것
+- `boot`를 import해도 되는 것은 `__main__` 하나입니다. 기동 검증 명령이 거기 있습니다. 예외 7개에는 안 셌습니다.
+- `SiteTools.code`는 `code_if_ready`의 답입니다. 가짜 데이터에 `code` 절이 있으면 `adapters.code`는 가짜 코드이고 `SiteTools.code`는 None일 수 있습니다. 두 명령이 전부터 쓰던 대로입니다.
+- `src/`에 새 폴더를 만들면 재료 쪽인지 쓰는 쪽인지 테스트에 적어야 통과합니다. 안 적은 폴더를 규칙이 조용히 지나치지 않게 했습니다.
+
+도구 서버를 만들 때: `src/toolkit/assemble.py`만 import하면 `src` 안에서 `config`·`domain`·`infrastructure`만 따라옵니다. 서버 코드가 `toolkit`을 쓰려면 `src/toolkit/` 안에 두거나, 새 폴더를 규칙에 더해야 합니다(`presentation`은 `toolkit`을 import할 수 없습니다).
+
+---
+
 ## 요청 C — API 인증 회신 (12-30)
 
 [API 인증 회신 — 1~5 적용 완료]

@@ -443,6 +443,7 @@ def test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_�
     import asyncio
 
     from src import __main__ as m
+    from src.toolkit.assemble import code_if_ready
 
     for key, value in ENV.items():
         monkeypatch.setenv(key, value)
@@ -454,6 +455,6 @@ def test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_�
                          "--gbm", "mx", "--fct", "gumi"])
     env = m._load_env(args.env_file)
     site, gbm, fct, _ = m._code_site(args, env)
-    deployed, _, _, _ = m._code_if_ready(site, gbm, fct, knowledge_root=m._knowledge_root(args), clock=m._clock(args, env), graph_dir=m._graph_dir(args, env, gbm))
+    deployed, _, _, _ = code_if_ready(site, gbm, fct, knowledge_root=m._knowledge_root(args), clock=m._clock(args, env), graph_dir=m._graph_dir(args, env, gbm))
     got = asyncio.run(deployed.resources("FeedCommander"))
     assert got.status == "ok" and line in got.data, got

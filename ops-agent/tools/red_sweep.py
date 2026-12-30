@@ -47,6 +47,7 @@ B = ROOT / "src/application/briefing.py"
 IM = ROOT / "src/application/intake_map.py"
 GR = ROOT / "src/infrastructure/git_reader.py"
 MN = ROOT / "src/__main__.py"
+TK = ROOT / "src/toolkit/assemble.py"          # 사이트 하나를 여는 조립(1-1) — 전에는 `__main__`에 있었다
 ND = ROOT / "src/application/nodes.py"
 RP = ROOT / "src/application/runner_probe.py"
 SA = ROOT / "src/config/schema_app.py"
@@ -232,11 +233,11 @@ CASES = [
  ("코드가 없어도 예시에 넣는다", B,
   '    if not services:\n        return _DISCOVERY',
   '    if False:\n        return _DISCOVERY', [f"{K4}::test_코드가_없으면_예시에_안_나온다"]),
- ("지식이 없으면 조사가 죽는다", MN,
-  '    try:\n        code = _build_code(site, gbm, fct, knowledge_root=knowledge_root, clock=clock)\n    except Exception:                                              # noqa: BLE001\n        return None, ()',
-  '    code = _build_code(site, gbm, fct, knowledge_root=knowledge_root, clock=clock)',
+ ("지식이 없으면 조사가 죽는다", TK,
+  '    try:\n        code = build_code(site, gbm, fct, knowledge_root=knowledge_root, clock=clock)\n    except Exception:                                              # noqa: BLE001\n        return None, ()',
+  '    code = build_code(site, gbm, fct, knowledge_root=knowledge_root, clock=clock)',
   [f"{K5}::test_코드가_없어도_조사가_죽지_않는다"]),
- ("지식이 있어도 비어 있다고 한다", MN,
+ ("지식이 있어도 비어 있다고 한다", TK,
   '    return code, code.service_names()', '    return None, ()',
   [f"{K5}::test_지식이_있으면_서비스_이름이_나온다"]),
  # ── 우리가 자른 것도 잘린 것이다 ───────────────────────────────────
@@ -667,7 +668,7 @@ CASES = [
  ("증거의 이름을 씨앗으로 안 쓴다", ROOT / "src/application/briefing.py",
   '    seeds_from += [f"{ref.summary}\\n{ref.body}" for ref in state.evidence]', '    seeds_from += []',
   ["tests/application/test_briefing.py::test_흐름_블록은_증상과_증거의_이름을_씨앗으로_config_층만_싣는다"]),
- ("낡은 그래프를 조사에 싣는다", ROOT / "src/__main__.py",
+ ("낡은 그래프를 조사에 싣는다", TK,
   '    if stale:\n        return None, "그래프 낡음 — 브리핑에 안 싣는다: " + " · ".join(stale)',
   '    if False:\n        pass',
   ["tests/knowledge/test_cli_code.py::test_조사에는_배포_커밋과_같은_그래프만_실린다"]),
@@ -1103,11 +1104,11 @@ CASES = [
   '                                            flow_graph=flow_graph, code_index=code_index))\n        got = await ask_json(llm, prompt, FrameReply',
   '                                            flow_graph=flow_graph))\n        got = await ask_json(llm, prompt, FrameReply',
   ['tests/application/test_lead.py::test_심볼_인덱스가_있을_때만_역질문_action이_프롬프트에_실린다']),
- ('조사가 심볼 인덱스를 안 붙인다', ROOT / 'src/__main__.py',
+ ('조사가 심볼 인덱스를 안 붙인다', TK,
   '    code.attach_index(index)\n    return code, code.service_names(), graph, note',
   '    code.attach_index(None)\n    return code, code.service_names(), graph, note',
   ['tests/knowledge/test_cli_code.py::test_조사에는_신선한_번들의_심볼_인덱스도_실리고_낡으면_같이_빠진다']),
- ('낡은 번들의 인덱스를 붙인다', ROOT / 'src/__main__.py',
+ ('낡은 번들의 인덱스를 붙인다', TK,
   '        if graph is not None:\n            # 번들은 GBM 하나다(11e-2)',
   '        if True:\n            # 번들은 GBM 하나다(11e-2)',
   ['tests/knowledge/test_cli_code.py::test_조사에는_신선한_번들의_심볼_인덱스도_실리고_낡으면_같이_빠진다']),
@@ -1500,11 +1501,11 @@ CASES += [
   '        for name, pair in _rest_entries(other).items():\n            entries.setdefault(name, pair)',
   '        for name, pair in []:\n            entries.setdefault(name, pair)',
   ["tests/knowledge/test_cli_code.py::test_끝점_등재는_GBM의_사이트_전부를_합친다"]),
- ("조사가 사이트 값을 안 입힌다", MN,
+ ("조사가 사이트 값을 안 입힌다", TK,
   '                graph = flowmod.apply_site(graph, rows)\n                note += f" · 사이트 값 {len(rows)}개"',
   '                note += f" · 사이트 값 {len(rows)}개"',
   [CLI_GBM]),
- ("사이트 파일이 없어도 조사가 말하지 않는다", MN,
+ ("사이트 파일이 없어도 조사가 말하지 않는다", TK,
   '            if rows is None:\n                note += f" · 사이트 덮어쓰기 없음(`code graph --gbm {gbm}`으로 다시 만든다)"',
   '            if rows is None:\n                rows = []',
   ["tests/knowledge/test_cli_code.py::test_사이트_파일이_없으면_GBM_값_그대로_싣고_말한다"]),
@@ -1528,7 +1529,7 @@ CASES += [
   '        if not table and not by_repo:\n            return self\n        symbols = []',
   '        if True:\n            return self\n        symbols = []',
   ["tests/knowledge/test_index.py::test_renamed는_자원_이름만_바꾼_새_인덱스를_준다", CLI_GBM]),
- ("조사가 인덱스에는 사이트 값을 안 입힌다", MN,
+ ("조사가 인덱스에는 사이트 값을 안 입힌다", TK,
   '            elif rows:\n                # 인덱스의 함수별 자원도 그 사이트의 이름으로',
   '            elif False:\n                # 인덱스의 함수별 자원도 그 사이트의 이름으로',
   [CLI_GBM]),
@@ -3718,8 +3719,8 @@ CASES += [
  ("번들 이름 목록을 안 읽는다", MN, "    if bundle is not None:\n        from src.knowledge import graph_build as gb\n", "    if False:\n        from src.knowledge import graph_build as gb\n", [PEER_BUNDLE_T]),
  ("번들에 없는 사이트도 층에서 안 찾는다", MN, "            if names_for is not None:\n                try:\n                    found, _ = await names_for(site)", "            if names_for is not None and bundle is None:\n                try:\n                    found, _ = await names_for(site)", [PEER_BUNDLE_T]),
  ("없는 이름 목록 파일을 빈 목록으로 읽는다", GBD, "        rows = json.loads(site_names_file(bundle, fct).read_text(encoding=\"utf-8\"))\n    except (OSError, ValueError):\n        return None", "        rows = json.loads(site_names_file(bundle, fct).read_text(encoding=\"utf-8\"))\n    except (OSError, ValueError):\n        return []", [GNAMES_T]),
- ("case walk가 번들 자리를 안 넘긴다", MN, "clock=clock, graph_dir=_graph_dir(args, env, gbm))\n        adapters = build_adapters(site, clock=clock, seeds=seeds, code=code)\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None,\n                                         bundle=_graph_dir(args, env, gbm))", "clock=clock, graph_dir=_graph_dir(args, env, gbm))\n        adapters = build_adapters(site, clock=clock, seeds=seeds, code=code)\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None)", [WALK_WIRE_T]),
- ("조사가 번들 자리를 안 넘긴다", MN, "        built[\"graph\"] = graph_note\n        adapters = build_adapters(site, clock=clock, seeds=seeds, code=code)\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None,\n                                         bundle=_graph_dir(args, env, gbm))", "        built[\"graph\"] = graph_note\n        adapters = build_adapters(site, clock=clock, seeds=seeds, code=code)\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None)", [INV_WIRE_T]),
+ ("case walk가 번들 자리를 안 넘긴다", MN, "tools.services, tools.flow_graph\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None,\n                                         bundle=_graph_dir(args, env, gbm))", "tools.services, tools.flow_graph\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None)", [WALK_WIRE_T]),
+ ("조사가 번들 자리를 안 넘긴다", MN, "        built[\"graph\"] = tools.graph_note\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None,\n                                         bundle=_graph_dir(args, env, gbm))", "        built[\"graph\"] = tools.graph_note\n        peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None)", [INV_WIRE_T]),
 ]
 # ── 12a-R3-5w ② — 라우터가 유형별로 나눠 보내는 토픽은 정상이 아니라 모름 ──
 ROUTED_T = "tests/infrastructure/test_deployed_code.py::test_routed_types는_클래스가_라우터_유형표를_거쳐_받으면_섞인_유형_수와_그_클래스의_유형을_적는다"
@@ -4092,7 +4093,7 @@ CASES += [
  ('이름 바꾸기가 레포마다 표를 안 쓴다', IX, '            local = by_repo.get(s.repo, {})\n', '            local = {}\n', ['tests/knowledge/test_index.py::test_이름_바꾸기는_레포마다_표를_따로_받는다', 'tests/test_board_walk.py::test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_레포의_사이트_값으로_토픽_쓰기다']),
  ('레포마다 표만 있는 심볼을 안 바꾼다', IX, '            if any((r.kind, r.name) in table or (r.kind, r.name) in local for r in s.resources):', '            if any((r.kind, r.name) in table for r in s.resources):', ['tests/knowledge/test_index.py::test_이름_바꾸기는_레포마다_표를_따로_받는다']),
  ('레포마다 표만 받으면 안 바꾼다', IX, '        if not table and not by_repo:\n            return self\n', '        if not table:\n            return self\n', ['tests/knowledge/test_index.py::test_이름_바꾸기는_레포마다_표를_따로_받는다']),
- ('조사 조립이 레포마다 이름을 안 바꾼다', MN, 'index = index.renamed(flowmod.site_renames(rows), by_repo=flowmod.site_renames_by_repo(rows, code.service_repos()))', 'index = index.renamed(flowmod.site_renames(rows))', ['tests/test_board_walk.py::test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_레포의_사이트_값으로_토픽_쓰기다']),
+ ('조사 조립이 레포마다 이름을 안 바꾼다', TK, 'index = index.renamed(flowmod.site_renames(rows), by_repo=flowmod.site_renames_by_repo(rows, code.service_repos()))', 'index = index.renamed(flowmod.site_renames(rows))', ['tests/test_board_walk.py::test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_레포의_사이트_값으로_토픽_쓰기다']),
  ('code 질의가 레포마다 이름을 안 바꾼다', MN, 'index = index.renamed(flow.site_renames(rows), by_repo=flow.site_renames_by_repo(rows, code.service_repos()))', 'index = index.renamed(flow.site_renames(rows))', ['tests/test_board_walk.py::test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_레포의_사이트_값으로_토픽_쓰기다']),
  ('측정판에 사내 발행 모양이 없다', LC, 'FeedCommand(topic=self.cfg.get("infra", "kafka", "producer", "topic", "topic2"), line=line)', 'FeedCommand(topic=self.cfg.get("infra", "kafka", "topic2"), line=line)', ['tests/test_board_walk.py::test_발행_경로를_명령_DTO에_실어_save로_내는_클래스는_그_레포의_사이트_값으로_토픽_쓰기다', 'tests/test_local_case.py::test_source_missing은_원천_키가_없고_source_blank은_빈_배열이며_둘_다_요약_키의_data는_빈_배열이다']),
 ]
@@ -4625,7 +4626,48 @@ CASES += [
  ('env 진단이 API 비밀번호를 보인다', RC_DEN, 'return {"vars": rows, ', 'return {"env": env, "vars": rows, ', ['tests/presentation/api/test_diag.py::test_진단_응답에_API_비밀번호가_없다']),
 ]
 
-assert len(CASES) >= 1943, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 1-1 — 조립을 한 곳으로, 재료와 쓰는 쪽은 서로 import하지 않는다 ──
+_TA, _TL = "tests/toolkit/test_assemble.py::", "tests/domain/test_layering.py::"
+_TL_FILE = ROOT / "tests/domain/test_layering.py"
+_TL_REAL = _TL + "test_재료와_쓰는_쪽은_적어_둔_예외_말고는_서로_import하지_않는다"
+_TL_SHAPES = _TL + "test_검사기가_어떤_꼴의_import도_잡는다"
+_OPEN = "tools = open_site(site, knowledge_root=_knowledge_root(args), graph_dir=_graph_dir(args, env, gbm), clock=clock, seeds=seeds)\n        code, services, flow_graph = tools.code, tools.services, tools.flow_graph\n"
+CASES += [
+ ("연 코드를 읽기에 안 넘긴다", TK, "seeds=seeds, code=code), code=code,", "seeds=seeds), code=code,", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
+ ("가짜 데이터를 어댑터에 안 넘긴다", TK, "clock=clock, seeds=seeds, code=code)", "clock=clock, seeds={}, code=code)", [_TA + "test_가짜_데이터는_어댑터까지_간다"]),
+ ("번들 자리를 코드 조립에 안 넘긴다", TK, "clock=clock, graph_dir=graph_dir)", "clock=clock)", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
+ ("열린 사이트의 서비스 이름을 버린다", TK, "services=services, flow_graph", "services=(), flow_graph", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
+ ("열린 사이트의 흐름 그래프를 버린다", TK, "flow_graph=flow_graph, graph_note", "flow_graph=None, graph_note", ["tests/test_board_walk.py"]),
+ ("가짜 코드를 걷기에 준다", TK, """return SiteTools(site=site, adapters=build_adapters(site, clock=clock, seeds=seeds, code=code), code=code,""",
+  """a = build_adapters(site, clock=clock, seeds=seeds, code=code)
+    return SiteTools(site=site, adapters=a, code=a.code,""", [_TA + "test_코드를_못_읽는_사이트도_열린다"]),
+ ("닫아도 어댑터가 열려 있다", TK, "        await self.adapters.close()", "        pass", [_TA + "test_닫으면_어댑터를_닫는다"]),
+ ("case walk가 어댑터를 따로 닫는다", MN, "tools.graph_note\n        finally:\n            await tools.close()", "tools.graph_note\n        finally:\n            await tools.adapters.close()",
+  [_TA + "test_case_walk와_case_investigate는_스스로_조립하지_않고_같은_인자로_연다"]),
+ ("조사가 어댑터를 스스로 조립한다", MN, _OPEN + "        built", _OPEN + "        build_adapters(site, clock=clock, seeds=seeds, code=code)\n        built",
+  [_TA + "test_case_walk와_case_investigate는_스스로_조립하지_않고_같은_인자로_연다"]),
+ ("case walk가 번들 없이 연다", MN, _OPEN + "        peer", _OPEN.replace("graph_dir=_graph_dir(args, env, gbm)", "graph_dir=None") + "        peer", ["tests/test_board_walk.py"]),
+ ("case walk가 가짜 데이터 없이 연다", MN, _OPEN + "        peer", _OPEN.replace("seeds=seeds", "seeds={}") + "        peer", ["tests/test_cli_case_walk.py::test_case_walk은_target으로_입구를_돌리고_케이스_블록만_찍으며_아무것도_남기지_않는다"]),
+ ("조사가 번들 없이 연다", MN, _OPEN + "        built", _OPEN.replace("graph_dir=_graph_dir(args, env, gbm)", "graph_dir=None") + "        built",
+  [_TA + "test_case_walk와_case_investigate는_스스로_조립하지_않고_같은_인자로_연다"]),
+ ("재료가 리포트를 import한다", TK, "import json\n", "import json\nfrom src.report import exit_codes\n", [_TL_REAL]),
+ ("리포트가 함수 안에서 재료를 import한다", RWIN, "\ndef ", "\ndef _reach():\n    from src.knowledge import flow\n    return flow\n\n\ndef ", [_TL_REAL]),
+ ("재료가 boot를 import한다", TK, "import json\n", "import json\nfrom src import boot\n", [_TL_REAL]),
+ ("이미 고친 예외가 목록에 남는다", ROOT / "src/report/collect.py", "from src.infrastructure.factory import", "from src.domain.ports import", [_TL_REAL]),
+ ("검사기가 함수 안을 안 본다", _TL_FILE, "    found = []\n    for node in ast.walk(tree):", "    found = []\n    for node in tree.body:", [_TL_SHAPES]),
+ ("검사기가 from src import boot를 src로 본다", _TL_FILE, 'f"{name}.{alias.name}" if _is_module(root, f"{name}.{alias.name}") else name', "name", [_TL_SHAPES]),
+ ("검사기가 상대 import를 지나친다", _TL_FILE, "            if node.level:\n", "            if False:\n", [_TL_SHAPES]),
+ ("검사기가 상대 import의 자리를 한 칸 틀린다", _TL_FILE, "len(package) - node.level + 1]", "len(package) - node.level]", [_TL_SHAPES]),
+ ("쓰는 쪽이 boot를 import해도 된다", _TL_FILE, '"knowledge", "__main__", "boot") for layer in USERS', '"knowledge") for layer in USERS', [_TL_SHAPES]),
+ ("재료가 boot를 import해도 된다", _TL_FILE, '(*USERS, "__main__", "boot") for layer in MATERIAL', "USERS for layer in MATERIAL", [_TL_SHAPES]),
+ ("boot가 __main__을 import해도 된다", _TL_FILE, '             "boot": ("__main__",)}', "             }", [_TL_SHAPES]),
+ ("없어진 예외를 안 말한다", _TL_FILE, "for file, module in sorted(known - set(found))]", "for file, module in ()]", [_TL + "test_목록에_없는_import도_이제_없는_예외도_실패다"]),
+ ("목록에 없는 import를 안 말한다", _TL_FILE, "if (file, module) not in known]", "if False]", [_TL + "test_목록에_없는_import도_이제_없는_예외도_실패다"]),
+ ("예외 하나가 목록에서 빠진다", _TL_FILE, '    ("src/report/collect.py", "src.infrastructure.factory"),\n', "", [_TL_REAL]),
+ ("새 폴더가 어느 쪽인지 안 정한다", _TL_FILE, 'USERS = ("application", "patrol", "report", "schedule", "presentation")', 'USERS = ("application", "patrol", "report", "presentation")', [_TL + "test_src의_폴더는_전부_어느_한쪽이다"]),
+]
+
+assert len(CASES) >= 1970, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

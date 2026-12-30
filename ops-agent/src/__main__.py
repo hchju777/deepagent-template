@@ -50,6 +50,7 @@ from src.config.loader import (ConfigError, load_app_config, load_prompt,
                                load_registry, load_scenarios, load_site_config)
 from src.infrastructure.factory import build_adapters
 from src.report import exit_codes
+from src.toolkit.assemble import build_code, open_site, resolved_commits
 
 
 def _out(obj) -> None:
@@ -1258,14 +1259,13 @@ def cmd_case_walk(args, env) -> int:
     seeds = json.loads(Path(args.stub_seeds).read_text(encoding="utf-8")) if args.stub_seeds else None
 
     async def go():
-        code, services, flow_graph, graph_note = _code_if_ready(
-            site, gbm, fct, knowledge_root=_knowledge_root(args), clock=clock, graph_dir=_graph_dir(args, env, gbm))
-        adapters = build_adapters(site, clock=clock, seeds=seeds, code=code)
+        tools = open_site(site, knowledge_root=_knowledge_root(args), graph_dir=_graph_dir(args, env, gbm), clock=clock, seeds=seeds)
+        code, services, flow_graph = tools.code, tools.services, tools.flow_graph
         peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None,
                                          bundle=_graph_dir(args, env, gbm))
         try:
             # 조사(`cmd_case_investigate`)와 같은 재료 — 다른 것은 리드(`_no_lead`)뿐이다. 여기서 갈라지면 `case walk`가 조사와 다른 걷기를 보여 준다.
-            deps = EngineDeps(runner=ProbeRunner(adapters, clock=clock, detail_chars=app.investigation.evidence_chars,
+            deps = EngineDeps(runner=ProbeRunner(tools.adapters, clock=clock, detail_chars=app.investigation.evidence_chars,
                                                  narrowed_chars=app.investigation.evidence_total_chars,
                                                  type_count=(app.investigation.type_count_max, app.investigation.type_count_seconds),
                                                  type_samples=_type_samples(app)),
@@ -1282,9 +1282,9 @@ def cmd_case_walk(args, env) -> int:
                               declared_by=flow.declaring_map(flow_graph), topic_producers=flow.producing_map(flow_graph),
                               subscriptions=flow.consuming_map(flow_graph), peer=peer, clock=_wall_clock(args, env))
             state = await (walk_from_key(case, args.key, deps) if args.key else walk_only(case, deps))
-            return state, flow_graph, (code.has_index() if code else False), graph_note
+            return state, flow_graph, (code.has_index() if code else False), tools.graph_note
         finally:
-            await adapters.close()
+            await tools.close()
             await close_peers()
 
     state, flow_graph, code_index, graph_note = _run(go())
@@ -1377,12 +1377,10 @@ def cmd_case_investigate(args, env) -> int:
         conclude_llm = llm if conclude_cfg is lead_cfg else build_llm(conclude_cfg, clock=_wall_clock(args, env))
         built["llm"] = llm.describe() + ("" if conclude_llm is llm else f"\n  판정: {conclude_llm.describe()}")
         from src.knowledge import flow
-        code, services, flow_graph, graph_note = _code_if_ready(
-            site, gbm, fct, knowledge_root=_knowledge_root(args), clock=clock,
-            graph_dir=_graph_dir(args, env, gbm))
+        tools = open_site(site, knowledge_root=_knowledge_root(args), graph_dir=_graph_dir(args, env, gbm), clock=clock, seeds=seeds)
+        code, services, flow_graph = tools.code, tools.services, tools.flow_graph
         built["code"] = code.describe() if code else "코드 없음"
-        built["graph"] = graph_note
-        adapters = build_adapters(site, clock=clock, seeds=seeds, code=code)
+        built["graph"] = tools.graph_note
         peer, close_peers = _peer_reader(args.config_root, gbm, fct, env=env, clock=clock, seeds=seeds, names_for=code.names_for if code else None,
                                          bundle=_graph_dir(args, env, gbm))
         try:
@@ -1400,7 +1398,7 @@ def cmd_case_investigate(args, env) -> int:
                         symptom=record.symptom, t0=record.opened_at,
                         check=record.check, target=record.target)
             deps = EngineDeps(runner=ProbeRunner(
-                adapters, clock=clock,
+                tools.adapters, clock=clock,
                 detail_chars=app.investigation.evidence_chars,
                 narrowed_chars=app.investigation.evidence_total_chars,
                 type_count=(app.investigation.type_count_max, app.investigation.type_count_seconds),
@@ -1424,7 +1422,7 @@ def cmd_case_investigate(args, env) -> int:
                               subscriptions=flow.consuming_map(flow_graph), peer=peer, clock=_wall_clock(args, env))
             return await build_engine(deps).ainvoke(CaseState(case=case))
         finally:
-            await adapters.close()
+            await tools.close()
             await close_peers()
             await _close_llms(llm, conclude_llm)
 
@@ -1694,21 +1692,6 @@ def _graph_dir(args, env, gbm: str) -> Path:
     return bundle_dir(Path(load_app_config(args.config_root, env=env).output_dir), gbm)
 
 
-def _resolved_commits(site, code) -> tuple[dict[str, str], list[str]]:
-    """레포 → 배포 커밋의 **실제 SHA**. `main`은 움직이므로 그래프는 SHA에 박는다."""
-    from src.knowledge.checkout import resolve_commit
-
-    declared = {r.name: r for r in site.code.repos}
-    out, problems = {}, []
-    for repo, ref in code.pinned().items():
-        sha = resolve_commit(declared[repo], ref) if repo in declared else ""
-        if sha:
-            out[repo] = sha
-        else:
-            problems.append(f"{repo}: {ref}를 SHA로 못 풀었다 — 체크아웃이 없거나 그 커밋이 없다")
-    return out, problems
-
-
 def _rest_entries(site) -> dict[str, tuple[str, str]]:
     rest = site.infra.rest
     return {name: (entry.method, entry.path)
@@ -1742,7 +1725,7 @@ def _build_graph(args, env, *, site, gbm: str, fct: str, fcts: list[str] | None 
     clock = _clock(args, env)
     root = _knowledge_root(args)
     try:
-        code = _build_code(site, gbm, fct, knowledge_root=root, clock=clock)
+        code = build_code(site, gbm, fct, knowledge_root=root, clock=clock)
         topology = load_topology(root, gbm)
     except (ConfigError, FileNotFoundError) as exc:
         print(f"  그래프: 지식 층을 읽을 수 없다 — {exc}", file=sys.stderr)
@@ -1773,7 +1756,7 @@ def _build_graph(args, env, *, site, gbm: str, fct: str, fcts: list[str] | None 
         return names, problems + notes + route_notes, table, route_lines
 
     names, problems, table, route_lines = _run(gather())
-    commits, more = _resolved_commits(site, code)
+    commits, more = resolved_commits(site, code)
     problems += more
     overlay = flow.extract(names=names, topology=topology,
                            hits_for=lambda p: table.get(p, []), commits=commits)
@@ -1925,9 +1908,9 @@ def _graph_status(args, env, *, site, gbm: str, fct: str) -> int:
         return 0
     graph, meta = got
     try:
-        code = _build_code(site, gbm, fct, knowledge_root=_knowledge_root(args),
+        code = build_code(site, gbm, fct, knowledge_root=_knowledge_root(args),
                            clock=_clock(args, env))
-        commits, problems = _resolved_commits(site, code)
+        commits, problems = resolved_commits(site, code)
     except (ConfigError, FileNotFoundError) as exc:
         commits, problems = {}, [str(exc)]
     stale = gb.check_bundle(meta, commits)
@@ -1977,15 +1960,15 @@ def _symbol_index(args, env, *, site_values: bool = False):
         print("  심볼 인덱스가 없다 — `python -m src code graph`로 만든다")
         return None
     try:
-        code = _build_code(site, gbm, fct, knowledge_root=_knowledge_root(args), clock=_clock(args, env))
+        code = build_code(site, gbm, fct, knowledge_root=_knowledge_root(args), clock=_clock(args, env))
     except (ConfigError, FileNotFoundError) as exc:
         raise SystemExit(f"지식 층을 읽을 수 없다 — {exc}")
     if site_values:
-        # 레포마다 바꾸는 표도(R3-5z ⑫) — 조사 조립(`_code_if_ready`)과 같다.
+        # 레포마다 바꾸는 표도(R3-5z ⑫) — 조사 조립(`code_if_ready`)과 같다.
         from src.knowledge import flow
         rows = gb.read_site(_graph_dir(args, env, gbm), fct) or []
         index = index.renamed(flow.site_renames(rows), by_repo=flow.site_renames_by_repo(rows, code.service_repos()))
-    commits, _ = _resolved_commits(site, code)
+    commits, _ = resolved_commits(site, code)
     stale = [f"{r}: 인덱스는 {c[:12]}, 배포는 {commits.get(r, '?')[:12]}" for r, c in sorted(index.commits.items())
              if commits.get(r) != c]
     return index, code, gbm, stale
@@ -2310,91 +2293,10 @@ def cmd_code_read(args, env) -> int:
     return 0
 
 
-def _build_code(site, gbm: str, fct: str, *, knowledge_root, clock):
-    """`DeployedCode` 하나. **CLI와 조사가 같은 조립을 쓴다.**
-
-    따로 조립하면 CLI로는 되는데 조사에서는 안 되는(또는 반대의) 상태가 생기고,
-    그때 원인이 1차인지 2차인지 섞인다 — 규율 8이 막는 그 실패다.
-    """
-    from src.infrastructure.deployed_code import DeployedCode
-    from src.infrastructure.git_reader import RealCodeReader
-    from src.knowledge.loader import load_deployment, load_topology
-
-    topology = load_topology(knowledge_root, gbm)
-    deployment = load_deployment(knowledge_root, gbm)
-    reader = RealCodeReader(list(site.code.repos), clock=clock)
-    return DeployedCode(reader, topology, deployment, gbm=gbm, fct=fct, clock=clock)
-
-
-def _code_if_ready(site, gbm: str, fct: str, *, knowledge_root, clock, graph_dir=None):
-    """조사용. `(code, 서비스 이름들, 흐름 그래프 또는 None, 그래프 한 줄)`. 코드를 못 읽는
-    사이트면 **`(None, (), None, …)`** — 던지지 않는다.
-
-    토폴로지를 안 적은 사이트가 정상이다(코드 확보는 선택이다). 여기서 죽으면
-    코드와 무관한 조사까지 통째로 못 돈다. 대신 비어 있으면 `code.*`가 목록에도
-    예시에도 안 나가므로, 리드가 없는 문을 두드릴 일도 없다.
-
-    흐름 그래프는 **배포 커밋과 같을 때만** 붙인다. 낡은 배선을 실으면 리드가 떠 있지도
-    않은 코드의 흐름을 믿는다 — 그래서 없음과 낡음은 같은 취급(None)이다.
-    """
-    if not site.code.repos:
-        return None, (), None, "코드 없음"
-    try:
-        code = _build_code(site, gbm, fct, knowledge_root=knowledge_root, clock=clock)
-    except Exception:                                              # noqa: BLE001
-        return None, (), None, "코드 없음"
-    graph, note = (None, "그래프 없음")
-    index = None
-    if graph_dir is not None:
-        commits, _ = _resolved_commits(site, code)
-        graph, note = _flow_graph_if_fresh(Path(graph_dir), commits)
-        if graph is not None:
-            # 번들은 GBM 하나다(11e-2) — 이 사이트 층이 덮은 값을 입혀야 리드가 보는 이름(컨슈머 그룹 등)이 이 사이트 것이다.
-            from src.knowledge import flow as flowmod
-            from src.knowledge import graph_build as gbm_bundle
-            rows = gbm_bundle.read_site(Path(graph_dir), fct)
-            if rows is None:
-                note += f" · 사이트 덮어쓰기 없음(`code graph --gbm {gbm}`으로 다시 만든다)"
-            else:
-                graph = flowmod.apply_site(graph, rows)
-                note += f" · 사이트 값 {len(rows)}개"
-            # 심볼 인덱스(11d)는 같은 번들에 같은 커밋으로 박혀 있다 — 그래프가 신선하면 인덱스도 신선하다.
-            # 옛 번들(6a 전)엔 없다 — 그러면 역질문 action이 목록에서 빠진다(`briefing._hidden`).
-            from src.knowledge import graph_build as gb
-            index = gb.read_index(Path(graph_dir))
-            if index is None:
-                note += " · 심볼 인덱스 없음(`code graph`로 다시 만든다)"
-            elif rows:
-                # 인덱스의 함수별 자원도 그 사이트의 이름으로 — 리드가 <데이터 흐름>에서 본 이름으로 `code.uses`를 묻는다.
-                # 같은 key_path를 레포마다 다른 값으로 쓰면 레포마다 바꾼다(R3-5z ⑫ — 측정 #34 사전 점검: 발행 경로가 경로 그대로 남아 쓰기 경로가 끊겼다).
-                index = index.renamed(flowmod.site_renames(rows), by_repo=flowmod.site_renames_by_repo(rows, code.service_repos()))
-    code.attach_flow_graph(graph)
-    code.attach_index(index)
-    return code, code.service_names(), graph, note
-
-
-def _flow_graph_if_fresh(graph_dir: Path, commits: dict[str, str]) -> tuple[dict | None, str]:
-    """번들의 오버레이와 그 상태 한 줄. 없거나 깨졌거나 **배포 커밋과 다르면 None**."""
-    from src.knowledge import graph_build as gb
-
-    got = gb.read_bundle(graph_dir)
-    if got is None:
-        return None, "그래프 없음 — `code graph`로 만든다"
-    _, meta = got
-    stale = gb.check_bundle(meta, commits)
-    if stale:
-        return None, "그래프 낡음 — 브리핑에 안 싣는다: " + " · ".join(stale)
-    try:
-        overlay = json.loads((graph_dir / "overlay.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return None, f"그래프 못 읽음 — {exc}"
-    return overlay, f"그래프 실림 ({meta.built_at})"
-
-
 def _deployed_code(args, env):
     site, gbm, fct, _ = _code_site(args, env)
     try:
-        code = _build_code(site, gbm, fct, knowledge_root=_knowledge_root(args),
+        code = build_code(site, gbm, fct, knowledge_root=_knowledge_root(args),
                            clock=_clock(args, env))
     except (ConfigError, FileNotFoundError) as exc:
         raise SystemExit(f"지식 층을 읽을 수 없다 — {exc}")
