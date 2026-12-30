@@ -18,11 +18,13 @@ from src.report import exit_codes, ledger
 
 from tests.infrastructure.conftest import MAIL_CLIENT_KEY, MAIL_PASS_KEY, MAIL_USER, finished
 from tests.infrastructure.conftest import mail_agent  # noqa: F401 — 픽스처
-from tests.presentation.api.conftest import make_app, serve, until
+from tests.presentation.api.conftest import make_app, serve
 from tests.presentation.api.test_watch import Ticker
 
 ROOT = Path(__file__).resolve().parents[1]
 TODAY, DAY = "2026-09-07", date(2026, 9, 4)
+# 파이썬 하나가 뜨고 메일을 보내고 끝나기까지. 바쁜 사내 PC는 기동만 수 초라 넉넉히 둔다 — 멎은 것을 잡는 상한이지 재는 값이 아니다.
+PROCESS_S = 60.0
 KST = ZoneInfo("Asia/Seoul")
 
 
@@ -51,7 +53,8 @@ def world(tmp_path, mail_agent):  # noqa: F811
     (config / "scenarios" / "daily-alarm.json").write_text(json.dumps({
         "kind": "alarm_daily", "title": "일일 알람 리포트", "source": {"collection": "alarm", "date_field": "occ_date"},
         "scope": {"gbms": ["mx"], "sites": ["mx/gumi", "mx/sevt"]},
-        "schedule": {"enabled": True, "kind": "cron", "cron": "0 8 * * 1-5"}}), encoding="utf-8")
+        # 꺼 둔다 — 켜 두면 테스트를 돌린 요일과 시각에 따라 **오늘 슬롯**의 "장부 없음" 알림이 한 통 더 간다.
+        "schedule": {"enabled": False, "kind": "cron", "cron": "0 8 * * 1-5"}}), encoding="utf-8")
     seeds = {"mongo": {"alarm": [{"occ_date": "2026-09-04 09:00:00", "gbm": "mx", "plant": "gumi", "part_code": "PN100",
                                   "line_code": "P222", "line_name": "조립2라인", "scen_id": "S01", "scen_name": "재고 불일치",
                                   "status": 0}]}}
@@ -66,7 +69,7 @@ def start(root) -> subprocess.Popen:
 
 
 def finish(proc) -> tuple[int, str]:
-    out, err = proc.communicate(timeout=60)
+    out, err = proc.communicate(timeout=PROCESS_S)
     return proc.returncode, out + err
 
 
@@ -75,8 +78,8 @@ def state(root) -> str | None:
     return record.state if record else None
 
 
-def to(request) -> str:
-    return json.loads(request["body"]["params"]["message"]["parts"][0]["text"])["to"]
+def mail_of(request) -> dict:
+    return json.loads(request["body"]["params"]["message"]["parts"][0]["text"])
 
 
 def test_전_법인을_못_읽으면_한_통도_안_나간다(world):
@@ -100,7 +103,7 @@ async def test_보내다_죽으면_다시_돌려도_안_나가고_알림이_한_
     root, recorder = world
     recorder.hang_before_reply = True
     proc = start(root)
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + PROCESS_S
     while not recorder.requests:                              # 요청을 다 받았다 — 메일은 나갔을 수 있다
         assert proc.poll() is None and time.monotonic() < deadline, finish(proc)
         time.sleep(0.01)
@@ -121,11 +124,9 @@ async def test_보내다_죽으면_다시_돌려도_안_나가고_알림이_한_
         return await stop.wait()
     app = make_app(root, clock=lambda: now, env=dict(os.environ), sleeper=never, watch_sleeper=ticker.sleeper)
     async with serve(app):
-        await ticker.tick()
-        await until(lambda: state(root) == "unknown")
-        await ticker.tick()
-    stuck = [r for r in recorder.requests[1:] if "나갔는지 모름" in
-             json.loads(r["body"]["params"]["message"]["parts"][0]["text"])["subject"]]
-    assert [to(r) for r in stuck] == ["oncall@example.com"]
+        await ticker.tick(timeout=PROCESS_S)
+        assert state(root) == "unknown", app.state.ctx.runner.recent()      # 알림을 못 보냈으면 그 작업의 출력에 이유가 있다
+        await ticker.tick(timeout=PROCESS_S)
     assert finish(start(root))[0] == exit_codes.ALREADY_SENT
-    assert [to(r) for r in recorder.requests].count("ops@example.com") == 1
+    assert [mail_of(r)["to"] for r in recorder.requests] == ["ops@example.com", "oncall@example.com"]
+    assert "나갔는지 모름" in mail_of(recorder.requests[1])["subject"]

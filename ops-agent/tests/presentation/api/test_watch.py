@@ -39,11 +39,12 @@ class Ticker:
             task.cancel()
         return go not in done
 
-    async def tick(self):
+    async def tick(self, *, timeout=10.0):
+        """`timeout`은 한 번 보고 알리는 데까지 — 알림을 진짜 하위 프로세스로 보내는 테스트는 길게 준다."""
         await until(lambda: self.asked)
         seen = len(self.asked)
         self._go.release()
-        await until(lambda: len(self.asked) > seen)
+        await until(lambda: len(self.asked) > seen, timeout=timeout)
 
 
 class Watched:

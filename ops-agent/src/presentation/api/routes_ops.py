@@ -235,7 +235,7 @@ def ops_router(ctx: ApiContext) -> APIRouter:
         if not mail.enabled:
             # 꺼져 있으면 `mail send`가 건너뛰고도 0으로 끝난다 — 시험이 '성공'으로 보이는데 아무도 못 받는다.
             return JSONResponse({"detail": "mail.enabled=false — 보내지 않는다"}, status_code=409)
-        report, why = None, "date를 안 줬다"
+        report, why, subject = None, "date를 안 줬다", "[테스트] 메일 연결 확인"
         if req.date is not None:
             picked, problem = pick_scenario(ctx.config_root, req.scenario)
             if picked is None:
@@ -250,12 +250,11 @@ def ops_router(ctx: ApiContext) -> APIRouter:
                 why = f"그날 리포트 파일이 없다 — {path.name}"
         # `--to`는 config 수신자를 **덮는다**(더하지 않는다 — `__main__._mail_to`). 장부는 안 쓴다: 한 사람에게 간 시험이
         # '그날 나갔다'로 보이면 스케줄이 그날을 건너뛴다.
-        argv = ["mail", "send", f"--to={req.to}"]
+        argv = ["mail", "send", f"--to={req.to}", f"--subject={subject}"]
         if report is not None:
-            argv += [f"--subject={subject}", f"--file={report}"]
+            argv.append(f"--file={report}")
             shown = {"to": req.to, "body": "report", "file": report.name}
         else:
-            argv.append("--subject=[테스트] 메일 연결 확인")
             shown = {"to": req.to, "body": "short", "why": why}
         return await start(ctx, argv, timeout_s=SHORT_S, wait_s=req.wait_s, extra={"test": shown})
 
