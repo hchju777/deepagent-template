@@ -1752,3 +1752,24 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
     주면 브라우저가 그 페이지에서 로그인 창을 띄울 수 있다.
   - Origin은 Host나 X-Forwarded-Host **어느 하나와 같으면** 통과다. 프록시 뒤에서는 Host가 안쪽 이름이고 X-Forwarded-Host가 바깥 이름이다. `Origin: null`은 어느 쪽과도 다르다.
   - 등록되지 않은 경로도 401이다(404가 아니라) — 무엇이 있는지 인증 없이 알 수 없다.
+
+## 조립을 한 곳으로, 서로 import 금지 (12-30, 사람) → 1-1
+
+- 문제: `case walk`와 `case investigate`가 코드 + 어댑터 조립을 각자 베껴 갖고 있고, 그 함수들이 `__main__`에 있어 도구 서버가 쓸 수 없다.
+- 요청:
+  1. `src/toolkit/assemble.py`를 만들고 `__main__`의 `_build_code`·`_code_if_ready`·`_resolved_commits`·`_flow_graph_if_fresh`를 옮긴다. 이름 앞 밑줄은 뗀다. 본문은 안 고친다.
+  2. 같은 파일에 `open_site(site, *, knowledge_root, graph_dir, clock, seeds=None) -> SiteTools(site, adapters, code, services, flow_graph, graph_note, close())`.
+     안에서 `code_if_ready`와 `build_adapters`를 부른다.
+  3. `cmd_case_walk`·`cmd_case_investigate`는 `open_site`만 쓴다. `_peer_reader`와 `EngineDeps` 조립은 그대로 둔다(에이전트 쪽 코드다).
+  4. `tests/domain/test_layering.py`에 규칙: toolkit·infrastructure·knowledge·config·domain은 application·patrol·report·schedule·presentation을, 뒤의 다섯은
+     toolkit·infrastructure·knowledge를 import 못 한다. `__main__`과 `boot`는 아무도 import 못 한다. 함수 안의 import도 본다.
+  5. 지금 있는 예외는 (파일, 모듈) 목록으로 테스트에. 목록에 없는 import도, 이제 없는 예외도 실패다.
+  6. 옮긴 함수를 부르던 테스트는 import 경로만 고친다. `tools/red_sweep.py`에서 옮긴 코드를 가리키는 항목은 파일 경로를 새 파일로.
+- 완료 기준: 기존 테스트 통과 / 같은 `--stub-seeds`·`--today`의 `report aggregate` 출력이 고치기 전과 바이트까지 같음, `report render` HTML은 "생성" 시각만 다름 / 예외 목록 7개.
+- **코드 확인**(12-30):
+  - 규칙에 걸리는 import를 세면 정확히 7개다: `application/briefing`→`knowledge.flow`, `config/schema_schedule`→`schedule.cron`, `presentation/api/diag_llm`·`routes_diag`→`infrastructure.tls`,
+    `presentation/calls_html`→`knowledge.query`·`knowledge.index`, `report/collect`→`infrastructure.factory`(함수 안).
+  - `__main__`은 `boot`를 import한다(기동 검증 명령). 맨 바깥 경계라 규칙의 대상이 아니다 — "아무도"는 `__main__` 말고 모두다. 이것까지 예외로 세면 8개다.
+  - 옮길 네 함수는 `__main__`의 다른 것을 안 쓴다(`json`·`Path`뿐). `code` 명령들도 이 넷을 부른다 — 새 파일에서 가져다 쓴다.
+  - 가짜 데이터에 `code` 절이 있으면 `adapters.code`는 가짜 코드인데 `code_if_ready`의 `code`는 None일 수 있다. 두 명령은 뒤의 것을 쓴다 — `SiteTools.code`도 그것이다.
+- 방향: **1-1** — 기준선(고치기 전 사본)과 `report aggregate`·`render`에 더해, 실제로 바뀌는 `case walk`(측정판 전부)·`case investigate`(LLM만 대본, 트레이스까지)도 견준다.
