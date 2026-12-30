@@ -843,7 +843,7 @@ R3-1 ④ B는 관측되면 그때(10-13 원칙).
 | R3-5z ㉜ ✅ | 걷기 시간 상한은 안전장치로 | (실접속 판 #41 2-a, 12-02) `MAX_SECONDS` 30 → 120(읽기 15 × 8초); 걷기는 깊이·읽기 수(4·15)로만 멈춘다; 멈춤 글 꼴 그대로; 읽기 한 건의 비용(접속·왕복)과 단독 `case walk`와의 차이를 재서 답 | `walk` |
 | 메일 ③ ✅ | 발송 API를 A2A로 | (사람 요청 12-24) `SendStreamingMessage`(SSE); 수신자·제목·본문은 `json.dumps` 한 덩어리, 수신자는 세미콜론; `client_key`·`pass_key`·`user_email`·`trust_env_proxy`; 마지막 상태가 COMPLETED일 때만 `sent`; `timeout_s`는 전체 상한; 요청을 보낸 뒤의 실패에만 "나갔을 수 있다"; 머리글 무력화·`neutralized_lines`·`warnings` 삭제 | `mail_agent`·`mail_fakes`·`schema_mail`·`domain/mail`·`__main__`·`routes_diag` |
 | 메일 ④ ✅ | 빈 리포트·중복 발송 막기 | (사람 요청 12-30) 읽은 법인 0이거나 error가 절반 이상이면 안 보내고 1; 장부 `state`(claimed/sent/unknown), 보내기 직전 `open("x")`로 잡고 결과대로 적는다·지운다·되돌린다; `MailResult.maybe_sent`; `report/resend`도 같은 함수; 5분마다 15분 넘은 claimed·슬롯 뒤 40분 장부 없음을 `notify_to`에 | `ledger`·`publish`·`domain/mail`·`mail_agent`·`__main__`·`routes_ops`·`scheduler`·`notify` |
-| 요청 B | Mongo `limit` 검사·`.dockerignore` | (사람 요청 12-30) `find`의 `limit`는 1~200000 정수만(bool 거부), 벗어나면 DB에 안 나가고 failed, None일 때만 기본값; 가짜도 같은 함수; `.dockerignore`에 비밀·캐시·산출물 | `mongo_reader`·`stubs`·`ports`·`schema_report`·`.dockerignore` |
+| 요청 B ✅ | Mongo `limit` 검사·`.dockerignore` | (사람 요청 12-30) `find`의 `limit`는 1~200000 정수만(bool 거부), 벗어나면 DB에 안 나가고 failed, None일 때만 기본값; 가짜도 같은 함수; `.dockerignore`에 비밀·캐시·산출물 | `mongo_reader`·`stubs`·`ports`·`schema_report`·`.dockerignore` |
 
 
 

@@ -1,0 +1,13 @@
+# 이미지에 들어가면 안 되는 것. 빌드 컨텍스트는 이 폴더(src/·config/가 있는 곳)다.
+# 비밀 — 이미지에 구우면 레이어에 남는다. 컨테이너에는 환경 변수로 넣는다.
+.env
+.env.*
+# 히스토리와 개발 도구
+.git
+.venv
+.vscode
+.claude
+# 캐시와 산출물
+.pytest_cache
+**/__pycache__
+output

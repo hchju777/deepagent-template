@@ -28,7 +28,7 @@ from src.domain.envelope import ProbeResult
 from src.domain.jsonpath import select
 from src.domain.ports import (DeployedCodePort, KafkaInspectorPort, MongoReaderPort, RedisReaderPort,
                               RestProberPort)
-from src.infrastructure.mongo_reader import filter_problems, to_jsonable
+from src.infrastructure.mongo_reader import filter_problems, limit_problems, to_jsonable
 from src.infrastructure.rest_prober import prepare_params
 
 
@@ -159,7 +159,7 @@ class StubMongoReader(MongoReaderPort):
         unseen = self._unseen(collection, source)
         if unseen is not None:
             return unseen
-        problems = filter_problems(filter)
+        problems = filter_problems(filter) + limit_problems(limit)
         if problems:
             return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)
         try:

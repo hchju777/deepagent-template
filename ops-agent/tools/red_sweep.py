@@ -4570,7 +4570,24 @@ CASES += [
  ('장부가 있는 날도 없다고 한다', M4_WAT, 'if not ledger.exists(output_dir, name, day):', 'if True:', ['tests/presentation/api/test_watch.py::test_장부가_있으면_없는_날이_아니다']),
 ]
 
-assert len(CASES) >= 1904, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 요청 B — Mongo limit는 1~200000 정수만(limit+1이 0이 되면 무제한이다), 이미지에 비밀을 안 담는다 ──
+RB_MGR = ROOT / "src/infrastructure/mongo_reader.py"
+RB_STB = ROOT / "src/infrastructure/stubs.py"
+RB_SRP = ROOT / "src/config/schema_report.py"
+RB_DKI = ROOT / ".dockerignore"
+CASES += [
+ ('범위를 벗어난 limit가 DB에 나간다', RB_MGR, 'problems = filter_problems(filter) + limit_problems(limit)', 'problems = filter_problems(filter)', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
+ ('limit 0이 조용히 기본값이 된다', RB_MGR, 'self._default_limit if limit is None else limit', 'limit or self._default_limit', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
+ ('True를 1건으로 받는다', RB_MGR, ' and not isinstance(limit, bool)', '', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
+ ('limit 0을 받는다', RB_MGR, '1 <= limit <= MAX_FIND_LIMIT', '0 <= limit <= MAX_FIND_LIMIT', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
+ ('limit에 상한이 없다', RB_MGR, '1 <= limit <= MAX_FIND_LIMIT', '1 <= limit', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
+ ('딱 상한을 거부한다', RB_MGR, '1 <= limit <= MAX_FIND_LIMIT', '1 <= limit < MAX_FIND_LIMIT', ['tests/infrastructure/test_mongo_reader.py::test_범위_안의_limit는_하나_더_읽는다']),
+ ('가짜 Mongo가 limit를 안 본다', RB_STB, 'problems = filter_problems(filter) + limit_problems(limit)', 'problems = filter_problems(filter)', ['tests/infrastructure/test_mongo_reader.py::test_가짜도_같은_limit를_같은_말로_거부한다']),
+ ('리포트 config가 어댑터가 거부할 표본 상한을 받는다', RB_SRP, 'ge=1, le=MAX_FIND_LIMIT)', 'ge=1)', ['tests/config/test_schema_report.py::test_표본_상한은_어댑터가_받는_만큼까지다']),
+ ('.dockerignore에서 비밀이 빠진다', RB_DKI, '\n.env\n', '\n', ['tests/test_dockerignore.py::test_비밀과_산출물은_이미지에_안_들어간다']),
+]
+
+assert len(CASES) >= 1913, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

@@ -14,6 +14,9 @@
 `limit=100`으로 100건이 나왔을 때 "딱 100건"인지 "더 있는데 잘린 것"인지
 구별할 수 없다. 101건을 요청해 101건이 오면 잘린 것이다.
 
+그래서 `limit`를 **보내기 전에** 검사한다(`limit_problems`). -1을 그대로 받으면 하나 더해 0이 되고, Mongo에서 0은 무제한이다 — 컬렉션
+전체를 읽는다. `limit`는 리드(LLM)가 정하는 값이라 무엇이든 올 수 있다.
+
 ## 프록시 예비 주소(R3-5z ㉕)
 
 `proxy_url`이 있고 스위치가 켜졌으면 원 주소가 서버를 못 고를 때(연결 거부·이름 해석·접속 타임아웃) 그 주소로 다시 읽는다(`infrastructure/fallback.py`).
@@ -29,7 +32,7 @@ from typing import Any
 from src.config.schema_site import MongoConfig
 from src.domain.base import Clock
 from src.domain.envelope import ProbeResult
-from src.domain.ports import MongoReaderPort
+from src.domain.ports import MAX_FIND_LIMIT, MongoReaderPort
 from src.infrastructure.fallback import ORIGIN_CONNECT_S, Route
 
 DEFAULT_LIMIT = 50
@@ -54,6 +57,14 @@ def filter_problems(node: Any, *, path: str = "filter") -> list[str]:
         for index, item in enumerate(node):
             problems += filter_problems(item, path=f"{path}[{index}]")
     return problems
+
+
+def limit_problems(limit: Any) -> list[str]:
+    """`find`의 limit가 1~`MAX_FIND_LIMIT`의 정수인가. None은 "안 줬다"라 문제가 아니다. 진짜와 가짜(`stubs`)가 같은 함수를 쓴다."""
+    # bool은 int의 하위라 따로 본다 — True가 1건으로 통한다.
+    if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= MAX_FIND_LIMIT):
+        return []
+    return [f"limit는 1~{MAX_FIND_LIMIT}의 정수여야 한다 — {limit!r}"]
 
 
 def to_jsonable(value: Any) -> Any:
@@ -148,11 +159,11 @@ class RealMongoReader(MongoReaderPort):
                    sort: list[tuple[str, int]] | None = None,
                    limit: int | None = None,
                    projection: list[str] | None = None) -> ProbeResult:
-        limit = limit or self._default_limit
+        limit = self._default_limit if limit is None else limit
         source = f"mongo:{self._cfg.database}.{collection} find={filter} limit={limit}"
         if projection:
             source += f" fields={sorted(projection)}"
-        problems = filter_problems(filter)
+        problems = filter_problems(filter) + limit_problems(limit)
         if problems:
             return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)
         # _id를 빼는 이유: 쓰지 않는데 문서마다 12바이트 + 디코딩이 붙는다.

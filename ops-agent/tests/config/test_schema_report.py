@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from src.boot import validate_boot
 from src.config.loader import ConfigError, load_scenarios
 from src.config.schema_report import ReportScenario, ReportScope, SourceSpec, WindowSpec
+from src.domain.ports import MAX_FIND_LIMIT
 
 
 def scenario(**overrides) -> dict:
@@ -68,6 +69,14 @@ def test_표본_상한은_1_이상이다():
     """pymongo에서 limit 0은 **무제한**이다 — 법인 수만큼 무제한 커서가 열린다."""
     with pytest.raises(ValidationError):
         SourceSpec(collection="alarm", date_field="occ_date", sample=0)
+
+
+def test_표본_상한은_어댑터가_받는_만큼까지다():
+    """어댑터가 거부할 값을 여기서 받으면 기동은 초록인데 밤에 전 법인이 실패한다."""
+    def spec(sample): return SourceSpec(collection="alarm", date_field="occ_date", sample=sample)
+    assert spec(MAX_FIND_LIMIT).sample == MAX_FIND_LIMIT == 200_000
+    with pytest.raises(ValidationError):
+        spec(MAX_FIND_LIMIT + 1)
 
 
 def test_미해제_status에_중복이_있으면_거부된다():

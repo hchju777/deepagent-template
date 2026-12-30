@@ -19,6 +19,7 @@ from pydantic import Field, model_validator
 
 from src.config.schema_schedule import ScheduleSpec
 from src.domain.base import StrictModel
+from src.domain.ports import MAX_FIND_LIMIT
 
 # Python의 weekday(): 월=0 … 토=5, 일=6
 _WEEKDAY_NAMES = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
@@ -62,8 +63,9 @@ class SourceSpec(StrictModel):
                                      2: "조치완료(수동)", 40: "조치완료(자동)"}
     # 법인 하나에서 읽어 올 문서 수 상한. 하한이 있는 이유: 0·음수는 pymongo에서
     # "무제한"이고, 리포트는 법인 N개로 팬아웃하므로 그 한 줄이 N개 법인에
-    # 동시에 무제한 커서를 연다.
-    sample: int = Field(default=50_000, ge=1)
+    # 동시에 무제한 커서를 연다. 상한은 어댑터가 받는 만큼이다 — 넘는 값을 여기서
+    # 받으면 기동은 통과하고 밤에 전 법인이 실패한다.
+    sample: int = Field(default=50_000, ge=1, le=MAX_FIND_LIMIT)
 
     @model_validator(mode="after")
     def _status_values_are_distinct(self):

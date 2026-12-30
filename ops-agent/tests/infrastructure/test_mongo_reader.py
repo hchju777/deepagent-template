@@ -6,8 +6,11 @@ ObjectId 같은 것을 사람이 읽을 형태로 바꾸는가. **실접속 자�
 """
 from datetime import UTC, datetime
 
+import pytest
+
 from src.config.schema_site import MongoConfig
 from src.infrastructure.mongo_reader import (RealMongoReader, filter_problems, to_jsonable)
+from src.infrastructure.stubs import StubMongoReader
 
 CFG = MongoConfig(url="mongodb://h:27017", database="data",
                   user="dmfReadOnly", password="x", auth_source="admin")
@@ -114,6 +117,74 @@ async def test_필터가_거부되면_소켓에_안_나간다(clock):
     reader = RealMongoReader(CFG, clock=clock, database_factory=_boom)
     result = await reader.find("oee", {"$where": "1"})
     assert result.status == "error" and "$where" in result.error
+
+
+# ── limit 검사 ───────────────────────────────────────────────────────
+
+class _Asked:
+    """DB에 닿았는지와, 커서에 실제로 간 limit를 적는 가짜."""
+
+    def __init__(self):
+        self.opened, self.limits = 0, []
+
+    def database(self):
+        self.opened += 1
+        asked = self
+
+        class Cursor(_FakeCursor):
+            def limit(self, n):
+                asked.limits.append(n)
+                return super().limit(n)
+
+        class Collection:
+            def find(self, *args): return Cursor([{"i": 1}])
+        return {"oee": Collection()}
+
+
+# -1은 limit+1에서 0이 되고, Mongo에서 0은 **무제한**이다.
+BAD_LIMITS = [-1, 0, True, False, "5", 200_001, -200_000, 5.0, [5]]
+
+
+@pytest.mark.parametrize("limit", BAD_LIMITS)
+async def test_범위를_벗어난_limit는_DB에_안_나가고_실패다(clock, limit):
+    asked = _Asked()
+    result = await RealMongoReader(CFG, clock=clock, database_factory=asked.database).find("oee", {}, limit=limit)
+    assert asked.opened == 0
+    assert result.status == "error" and "limit" in result.error and repr(limit) in result.error
+
+
+@pytest.mark.parametrize("limit", [1, 120_000, 200_000])
+async def test_범위_안의_limit는_하나_더_읽는다(clock, limit):
+    asked = _Asked()
+    result = await RealMongoReader(CFG, clock=clock, database_factory=asked.database).find("oee", {}, limit=limit)
+    assert result.status == "ok" and asked.limits == [limit + 1]
+
+
+async def test_limit를_안_줬을_때만_기본값이다(clock):
+    asked = _Asked()
+    result = await RealMongoReader(CFG, clock=clock, database_factory=asked.database).find("oee", {})
+    assert result.status == "ok" and asked.limits == [51]
+
+
+async def test_기본값도_같은_범위로_본다(clock):
+    asked = _Asked()
+    reader = RealMongoReader(CFG, clock=clock, database_factory=asked.database, default_limit=-1)
+    assert (await reader.find("oee", {})).status == "error" and asked.opened == 0
+
+
+@pytest.mark.parametrize("limit", BAD_LIMITS)
+async def test_가짜도_같은_limit를_같은_말로_거부한다(clock, limit):
+    """가짜가 받아 주면 스텁으로는 초록이고 실서버에서만 실패한다."""
+    stub = await StubMongoReader({"oee": [{"i": 1}, {"i": 2}]}, clock=clock).find("oee", {}, limit=limit)
+    real = await RealMongoReader(CFG, clock=clock, database_factory=_Asked().database).find("oee", {}, limit=limit)
+    assert stub.status == "error" and stub.error == real.error
+
+
+async def test_가짜도_범위_안의_limit는_받는다(clock):
+    stub = StubMongoReader({"oee": [{"i": 1}, {"i": 2}]}, clock=clock)
+    assert (await stub.find("oee", {}, limit=120_000)).data == [{"i": 1}, {"i": 2}]
+    cut = await stub.find("oee", {}, limit=1)
+    assert cut.data == [{"i": 1}] and cut.envelope.complete is False
 
 
 async def test_투영은_요청한_필드만_돌려준다(clock):

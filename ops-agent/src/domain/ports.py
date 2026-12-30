@@ -57,6 +57,10 @@ class RedisReaderPort(ABC):
         """
 
 
+# `find` 한 번이 읽을 수 있는 문서 수의 상한. 어댑터가 거부하고, 리포트 config(`source.sample`)도 같은 수로 막아 기동에서 알린다.
+MAX_FIND_LIMIT = 200_000
+
+
 class MongoReaderPort(ABC):
     """MongoDB 읽기."""
 
@@ -66,6 +70,8 @@ class MongoReaderPort(ABC):
                    limit: int | None = None,
                    projection: list[str] | None = None) -> ProbeResult:
         """문서를 읽는다. limit에 걸려 잘리면 봉투가 complete=False로 말한다.
+
+        `limit`는 1~`MAX_FIND_LIMIT`의 정수다. 벗어나면 읽지 않고 error — 기본값은 안 줬을 때(None)만이다.
 
         `projection`은 받아 올 필드 목록이다. **읽기를 좁히는 것이므로 쓰기
         표면이 아니다** — 리포트는 필드 8개만 쓰는데 문서 전체를 5만 건

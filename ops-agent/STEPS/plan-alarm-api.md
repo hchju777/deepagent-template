@@ -43,6 +43,10 @@ docker build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" \
              --build-arg BUILD_TIME="$(date -Iseconds)" ...
 ```
 
+**`.dockerignore`**(요청 B)가 `.env`·`.git`·`.venv`·`output`과 캐시를 이미지에서 뺀다. 빌드 컨텍스트가 `src/`·`config/`가 있는 폴더일 때 듣는다.
+`COPY`로 `.env`를 이미지에 굽고 있었다면 이제 안 들어간다 — 값을 **컨테이너의 환경 변수로** 넣어야 한다. 앱은 `.env`가 없으면 환경 변수만
+읽고, 빠진 이름은 `/ready`와 `/diag/env`가 말한다.
+
 ## 리포에서 확인한 것
 
 - **작업 트리는 `ops-agent/`다.** [handover](handover.md)가 "원본 `src/`·`tests/`는 건드리지 않는다"고 한다.
