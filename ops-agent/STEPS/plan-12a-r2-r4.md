@@ -846,6 +846,7 @@ R3-1 ④ B는 관측되면 그때(10-13 원칙).
 | 요청 B ✅ | Mongo `limit` 검사·`.dockerignore` | (사람 요청 12-30) `find`의 `limit`는 1~200000 정수만(bool 거부), 벗어나면 DB에 안 나가고 failed, None일 때만 기본값; 가짜도 같은 함수; `.dockerignore`에 비밀·캐시·산출물 | `mongo_reader`·`stubs`·`ports`·`schema_report`·`.dockerignore` |
 | 요청 C ✅ | API 인증 | (사람 요청 12-30) 미들웨어 하나로 `/health`·`/ready`만 빼고 전부 HTTP Basic; env `OPS_API_USER`·`OPS_API_PASSWORD`가 비면 503(스케줄은 계속)·`/ready`가 이름을 말한다; 쓰기 요청의 남의 Origin은 403 | `api/auth`·`assembly`·`routes_root`·`.env.example` |
 | 1-1 ✅ | 조립을 한 곳으로, 서로 import 금지 | (사람 요청 12-30) `__main__`의 코드 조립 넷을 `src/toolkit/assemble.py`로; `open_site` → `SiteTools`를 `case walk`·`case investigate`가 같이 쓴다; 계층 사이 import 규칙을 테스트로(예외 7개는 목록) | `toolkit/assemble`·`__main__`·`test_layering`·`red_sweep` |
+| 1-2 | 도구로 읽을 때의 상한과 오류 코드 | (사람 요청 12-31) `ToolLimits`와 app의 `tools` 칸; `open_site`·`build_adapters`에 `limits`; redis 크기·SCAN 상한, mongo 시간 제한, kafka 바이트·시간 상한; `ProbeResult.error_code`와 예외 → 코드 표 한 곳 | `schema_tools`·`error_code`·어댑터 넷·`stubs`·`factory`·`assemble` |
 
 
 

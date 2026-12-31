@@ -1773,3 +1773,29 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   - 옮길 네 함수는 `__main__`의 다른 것을 안 쓴다(`json`·`Path`뿐). `code` 명령들도 이 넷을 부른다 — 새 파일에서 가져다 쓴다.
   - 가짜 데이터에 `code` 절이 있으면 `adapters.code`는 가짜 코드인데 `code_if_ready`의 `code`는 None일 수 있다. 두 명령은 뒤의 것을 쓴다 — `SiteTools.code`도 그것이다.
 - 방향: **1-1** — 기준선(고치기 전 사본)과 `report aggregate`·`render`에 더해, 실제로 바뀌는 `case walk`(측정판 전부)·`case investigate`(LLM만 대본, 트레이스까지)도 견준다.
+
+## 도구로 읽을 때의 상한과 오류 코드 (12-31, 사람) → 1-2
+
+- 문제: redis scan은 드문 패턴이면 키 전체를 훑고, mongo는 시간 제한이 없고, 실패가 문장뿐이라 "못 붙음"과 "시간 초과"를 코드로 못 가른다.
+- 요청:
+  1. `config/schema_tools.py`의 `ToolLimits`, app 설정의 `tools` 칸(안 적으면 기본값): `call_seconds` 50, `result_bytes` 1000000, `per_site` 2, `kafka_per_site` 1, `code_parallel` 2,
+     `redis_value_bytes` 1000000, `redis_scan_rounds` 100, `redis_scan_seconds` 5, `mongo_rows` 200, `mongo_seconds` 10, `kafka_messages` 50, `kafka_bytes` 5000000, `kafka_seconds` 20.
+  2. `open_site`와 `build_adapters`에 `limits=None`. None이면 redis·mongo·kafka가 지금과 똑같이 읽는다. 순찰·조사·리포트는 안 준다.
+  3. redis `get`: 값을 받기 전에 크기(string은 STRLEN, 나머지는 MEMORY USAGE)를 보고 넘으면 안 읽고 거절. `scan`: `count=1000`으로 돌고 횟수나 초를 넘기면 멈추고 `complete=False`.
+  4. mongo: `find`는 `max_time_ms`, `count`는 `maxTimeMS`.
+  5. kafka `tail`: `fetch_max_bytes`를 주고, 받은 바이트가 넘으면 거절. 일부만 주지 않는다(앞에서부터 받으므로 최근 메시지가 빠진다).
+  6. `ProbeResult`에 `error_code`(기본 None). 예외 → 코드는 `infrastructure/error_code.py` 한 곳에서 예외 클래스 이름과 부모 이름으로: `site_unreachable`·`site_timeout`·`site_refused`(인증·권한·명령
+     오류)·`decode_failed`·`bad_request`, 모르면 `failed`. redis의 "connecting to"가 든 시간 초과는 `site_unreachable`.
+  7. 상한 거절은 `rejected_limit`. 재생 스텁의 "스냅샷 밖"과 "스냅샷에 TTL이 없다"는 `not_recorded`.
+- 완료 기준: 상한 + 1바이트는 GET이 안 나가고 거절, 딱 상한은 통과 / scan 3번 상한이면 scan 3번 뒤 `complete=False` / `limits=None`이면 `max_time_ms`와 `fetch_max_bytes`를 안 보냄 / 기존 테스트 통과.
+- **코드 확인**(12-31):
+  - `ProbeResult`를 통째로 적는 곳은 없다(증거는 칸을 골라 옮긴다) — 칸이 늘어도 증거·트레이스·보고의 글자는 그대로다.
+  - `mongo_seconds`를 밀리초 정수로 바꾸면 0이 될 수 있는데 Mongo에서 0은 무제한이다(`limit` 0과 같은 함정). 1 아래로 안 내린다.
+  - redis `get`은 목록·집합을 200개까지만 받는다. MEMORY USAGE는 키 전체의 크기라, 지금 200개로 잘려 오던 큰 목록이 상한을 주면 거절된다. 요청 그대로다.
+  - 안 읽히는 설정 칸을 잡는 테스트(`test_dead_settings`)가 있다. `call_seconds`·`result_bytes`·`per_site`·`kafka_per_site`·`code_parallel`과 `app.tools`는 도구 서버가 읽을 칸이라 거기에 까닭과 함께 적는다.
+- 요청에 없어 정한 것:
+  - `mongo_rows`·`kafka_messages`보다 많이 달라고 하면 대상에 안 나가고 `rejected_limit`. `find`에 `limit`를 안 주면 기본값(50)과 `mongo_rows` 중 작은 쪽.
+  - `kafka_seconds`는 접속부터 닫기까지 `tail` 한 번 전체. 넘으면 `site_timeout`(받은 것을 안 준다 — 5와 같은 까닭).
+  - 예외가 아닌 실패의 코드: 요청이 틀린 것(금지 연산자, 범위 밖 `limit`, 등재 안 된 REST 항목·파라미터, 없는 `path`)은 `bad_request`, HTTP 4xx는 대상이 거절한 것이라 `site_refused`, 5xx와 그 밖은 `failed`.
+  - 가짜(stubs)도 크기·건수 상한을 같은 함수로 본다 — 가짜로는 되고 사내에서만 거절되면 안 된다.
+- 방향: **1-2** — 상한은 진짜 redis-server와 진짜 pymongo(로컬 소켓)로도 본다. `limits`를 안 주는 명령들의 출력은 1-1의 기준선과 다시 견준다.
