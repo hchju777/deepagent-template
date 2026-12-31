@@ -22,13 +22,16 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, Field
 
 from src.config.schema_app import StrictModel
+from src.config.schema_tools import ToolLimits
 from src.domain.base import Clock
 from src.domain.case import FilterScan
 from src.domain.envelope import ProbeResult
 from src.domain.jsonpath import select
 from src.domain.ports import (DeployedCodePort, KafkaInspectorPort, MongoReaderPort, RedisReaderPort,
                               RestProberPort)
-from src.infrastructure.mongo_reader import filter_problems, limit_problems, to_jsonable
+from src.infrastructure.kafka_inspector import bytes_over, messages_over
+from src.infrastructure.mongo_reader import DEFAULT_LIMIT, filter_problems, limit_problems, rows_over, rows_wanted, to_jsonable
+from src.infrastructure.redis_reader import value_over
 from src.infrastructure.rest_prober import prepare_params
 
 
@@ -59,9 +62,15 @@ def _replay_clock(snapshot: Snapshot | None, clock: Clock) -> Clock:
     return lambda: at
 
 
+def _size(value: Any) -> int:
+    """시드 값의 바이트 — 문자열이 아니면 JSON으로 적은 크기."""
+    return len((value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)).encode("utf-8"))
+
+
 class StubRedisReader(RedisReaderPort):
-    def __init__(self, values: dict[str, Any] | None = None, *, clock: Clock, snapshot: Snapshot | None = None):
+    def __init__(self, values: dict[str, Any] | None = None, *, clock: Clock, snapshot: Snapshot | None = None, limits: ToolLimits | None = None):
         self._values = dict(values or {})
+        self._limits = limits
         self._snapshot = snapshot
         self._outside = _outside(snapshot, "redis")
         self._clock = _replay_clock(snapshot, clock)
@@ -71,23 +80,26 @@ class StubRedisReader(RedisReaderPort):
         found = self._values.get(key)
         if found is None:
             if self._outside:
-                return ProbeResult.failed(f"스냅샷 밖 — 키 {key}는 안 떴다", source=source, clock=self._clock)
+                return ProbeResult.failed(f"스냅샷 밖 — 키 {key}는 안 떴다", source=source, clock=self._clock, error_code="not_recorded")
             return ProbeResult.succeeded(None, source=source, clock=self._clock)
         if isinstance(found, dict) and set(found) == {"__error__"}:
             # 시드가 읽기 실패를 흉내낸다(R3-5b ② 측정판) — 실서버의 WRONGTYPE·시간 초과 자리. 키 없음(None, 성공)과 다른 사실이다.
-            return ProbeResult.failed(str(found["__error__"]), source=source, clock=self._clock)
+            return ProbeResult.failed(str(found["__error__"]), source=source, clock=self._clock, error_code="failed")
+        over = value_over(_size(found), self._limits) if self._limits is not None else ""
+        if over:
+            return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
         if path is None:
             return ProbeResult.succeeded({"type": "string", "value": found}, source=source, clock=self._clock)
         ok, picked = select(found, path)
         if not ok:
-            return ProbeResult.failed(picked, source=source, clock=self._clock)
+            return ProbeResult.failed(picked, source=source, clock=self._clock, error_code="bad_request")
         return ProbeResult.succeeded({"type": "string", "path": path, "value": picked}, source=source,
                                      clock=self._clock)
 
     async def scan(self, pattern: str) -> ProbeResult:
         import fnmatch
         if self._outside:
-            return ProbeResult.failed("스냅샷 밖 — Redis를 다 뜨지 않아 scan에 답할 수 없다", source=f"stub-redis:SCAN {pattern}", clock=self._clock)
+            return ProbeResult.failed("스냅샷 밖 — Redis를 다 뜨지 않아 scan에 답할 수 없다", source=f"stub-redis:SCAN {pattern}", clock=self._clock, error_code="not_recorded")
         keys = sorted(k for k in self._values if fnmatch.fnmatch(k, pattern))
         return ProbeResult.succeeded(keys, source=f"stub-redis:SCAN {pattern}", clock=self._clock)
 
@@ -96,10 +108,10 @@ class StubRedisReader(RedisReaderPort):
         if key in self._values:
             if self._snapshot is not None:
                 # 스냅샷은 값만 뜬다 — 있는 키의 TTL을 "만료 없음(-1)"으로 답하면 지어낸 사실이다.
-                return ProbeResult.failed("스냅샷에 TTL이 없다 — 값만 떴다", source=source, clock=self._clock)
+                return ProbeResult.failed("스냅샷에 TTL이 없다 — 값만 떴다", source=source, clock=self._clock, error_code="not_recorded")
             return ProbeResult.succeeded(-1, source=source, clock=self._clock)
         if self._outside:
-            return ProbeResult.failed(f"스냅샷 밖 — 키 {key}는 안 떴다", source=source, clock=self._clock)
+            return ProbeResult.failed(f"스냅샷 밖 — 키 {key}는 안 떴다", source=source, clock=self._clock, error_code="not_recorded")
         return ProbeResult.succeeded(-2, source=source, clock=self._clock)      # Redis 규약 그대로
 
 
@@ -108,14 +120,16 @@ class _UnsupportedOperator(Exception):
 
 
 class StubMongoReader(MongoReaderPort):
-    def __init__(self, collections: dict[str, list[dict]] | None = None, *, clock: Clock, snapshot: Snapshot | None = None):
+    def __init__(self, collections: dict[str, list[dict]] | None = None, *, clock: Clock, snapshot: Snapshot | None = None,
+                 limits: ToolLimits | None = None):
         self._collections = {k: list(v) for k, v in (collections or {}).items()}
+        self._limits = limits
         self._outside = _outside(snapshot, "mongo")
         self._clock = _replay_clock(snapshot, clock)
 
     def _unseen(self, collection: str, source: str) -> ProbeResult | None:
         if self._outside and collection not in self._collections:
-            return ProbeResult.failed(f"스냅샷 밖 — 컬렉션 {collection}은 안 떴다", source=source, clock=self._clock)
+            return ProbeResult.failed(f"스냅샷 밖 — 컬렉션 {collection}은 안 떴다", source=source, clock=self._clock, error_code="not_recorded")
         return None
 
     # 스텁이 흉내내는 연산자. **여기 없는 연산자는 조용히 무시하지 않고 거부한다** —
@@ -161,14 +175,19 @@ class StubMongoReader(MongoReaderPort):
             return unseen
         problems = filter_problems(filter) + limit_problems(limit)
         if problems:
-            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)
+            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock, error_code="bad_request")
+        if self._limits is not None:
+            limit = rows_wanted(limit, DEFAULT_LIMIT, self._limits)
+            over = rows_over(limit, self._limits)
+            if over:
+                return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
         try:
             rows = [to_jsonable(d) for d in self._collections.get(collection, [])
                     if self._match(d, filter)]
         except _UnsupportedOperator as exc:
             return ProbeResult.failed(f"스텁이 흉내내지 않는 연산자 — {exc}. "
                                       f"이 질의는 실서버로만 검증할 수 있다",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="failed")
         if projection:
             # 실구현이 필드를 좁히는데 스텁이 전부 돌려주면, 투영에서 빠진 필드를
             # 읽는 코드가 스텁으로는 통과하고 실서버에서만 깨진다.
@@ -182,7 +201,7 @@ class StubMongoReader(MongoReaderPort):
 
     async def list_collections(self) -> ProbeResult:
         if self._outside:
-            return ProbeResult.failed("스냅샷 밖 — 컬렉션 목록은 안 떴다", source="stub-mongo:collections", clock=self._clock)
+            return ProbeResult.failed("스냅샷 밖 — 컬렉션 목록은 안 떴다", source="stub-mongo:collections", clock=self._clock, error_code="not_recorded")
         return ProbeResult.succeeded(sorted(self._collections),
                                      source="stub-mongo:collections", clock=self._clock)
 
@@ -193,20 +212,22 @@ class StubMongoReader(MongoReaderPort):
             return unseen
         problems = filter_problems(filter)
         if problems:
-            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)
+            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock, error_code="bad_request")
         try:
             total = sum(1 for d in self._collections.get(collection, [])
                         if self._match(d, filter))
         except _UnsupportedOperator as exc:
             return ProbeResult.failed(f"스텁이 흉내내지 않는 연산자 — {exc}. "
                                       f"이 질의는 실서버로만 검증할 수 있다",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="failed")
         return ProbeResult.succeeded(total, source=source, clock=self._clock)
 
 
 class StubKafkaInspector(KafkaInspectorPort):
     def __init__(self, topics: dict[str, Any] | None = None,
-                 lags: dict[str, int | dict[str, int]] | None = None, *, clock: Clock, snapshot: Snapshot | None = None):
+                 lags: dict[str, int | dict[str, int]] | None = None, *, clock: Clock, snapshot: Snapshot | None = None,
+                 limits: ToolLimits | None = None):
+        self._limits = limits
         # 토픽 시드는 메시지 목록(오프셋 = 차례, 파티션 0 하나)이거나 `{"begin": n, "messages": […]}` — 보존이 n부터(그 앞은 지워진 것). 측정판이
         # "키를 만든 메시지가 토픽에 없다"(R3-5d ④)를 심는 자리다. `end`가 있으면 재생 꼴(R3-5v ①): 실제 begin/end와 오프셋 달린 뜬 메시지만(띄엄) —
         # 범위 안인데 안 뜬 오프셋은 "없음"이 아니라 실패다.
@@ -235,7 +256,7 @@ class StubKafkaInspector(KafkaInspectorPort):
 
     async def list_topics(self) -> ProbeResult:
         if self._outside:
-            return ProbeResult.failed("스냅샷 밖 — 토픽 목록은 안 떴다", source="stub-kafka:topics", clock=self._clock)
+            return ProbeResult.failed("스냅샷 밖 — 토픽 목록은 안 떴다", source="stub-kafka:topics", clock=self._clock, error_code="not_recorded")
         return ProbeResult.succeeded(sorted(self._ends),
                                      source="stub-kafka:topics", clock=self._clock)
 
@@ -245,7 +266,7 @@ class StubKafkaInspector(KafkaInspectorPort):
         # 구독하고 있다"로 읽고 결론을 그 위에 세웠다. 리드는 스텁인 줄 모른다.
         lag = self._lags.get(group)
         if lag is None and self._outside:
-            return ProbeResult.failed(f"스냅샷 밖 — 그룹 {group}의 오프셋은 안 떴다", source=f"stub-kafka:group_offsets {group}", clock=self._clock)
+            return ProbeResult.failed(f"스냅샷 밖 — 그룹 {group}의 오프셋은 안 떴다", source=f"stub-kafka:group_offsets {group}", clock=self._clock, error_code="not_recorded")
         if lag is None:
             # 모르는 그룹에 lag 0을 돌려주면 지어낸 이름이 "정상"으로 읽힌다(3b off-1). 실어댑터와
             # 같은 모양으로 "커밋된 오프셋이 없다"고 답한다.
@@ -265,25 +286,32 @@ class StubKafkaInspector(KafkaInspectorPort):
 
     async def tail(self, topic: str, *, limit: int = 10) -> ProbeResult:
         source = f"stub-kafka:tail {topic}"
+        over = messages_over(limit, self._limits)
+        if over:
+            return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
         if topic not in self._ends:
             if self._outside:
-                return ProbeResult.failed(f"스냅샷 밖 — 토픽 {topic}은 안 떴다", source=source, clock=self._clock)
+                return ProbeResult.failed(f"스냅샷 밖 — 토픽 {topic}은 안 떴다", source=source, clock=self._clock, error_code="not_recorded")
             return ProbeResult.succeeded({"topic": topic, "messages": []}, source=source, clock=self._clock)
         caught = self._caught[topic]
         want = range(max(self._begins[topic], self._ends[topic] - max(limit, 0)), self._ends[topic])
         missing = [o for o in want if o not in caught]
         if missing:
             return ProbeResult.failed(f"스냅샷 밖 — {topic}의 끝 {len(want)}건 중 {len(missing)}건이 안 떴다(뜬 오프셋 {len(caught)}개)",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="not_recorded")
+        over = "" if self._limits is None else bytes_over(sum(
+            len(json.dumps(caught[o]["value"], ensure_ascii=False, default=str).encode("utf-8")) for o in want), self._limits)
+        if over:
+            return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
         return ProbeResult.succeeded({"topic": topic, "messages": [caught[o]["value"] for o in want]},
                                      source=source, clock=self._clock)
 
     async def message_at(self, topic: str, partition: int, offset: int) -> ProbeResult:
         source = f"stub-kafka:message_at {topic}[{partition}]@{offset}"
         if topic not in self._ends:
-            return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {topic}", source=source, clock=self._clock)
+            return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {topic}", source=source, clock=self._clock, error_code="failed")
         if int(partition) != 0:
-            return ProbeResult.failed(f"파티션 {partition}이 없다 — 스텁 토픽은 파티션 0 하나다", source=source, clock=self._clock)
+            return ProbeResult.failed(f"파티션 {partition}이 없다 — 스텁 토픽은 파티션 0 하나다", source=source, clock=self._clock, error_code="failed")
         begin, end = self._begins[topic], self._ends[topic]
         head = {"topic": topic, "partition": 0, "offset": int(offset), "begin": begin, "end": end}
         if not begin <= int(offset) < end:
@@ -292,7 +320,7 @@ class StubKafkaInspector(KafkaInspectorPort):
         caught = self._caught[topic].get(int(offset))
         if caught is None:
             return ProbeResult.failed(f"스냅샷 밖 — {topic}[0]@{int(offset)}는 안 떴다(뜬 오프셋 {len(self._caught[topic])}개)",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="not_recorded")
         value = caught["value"]
         return ProbeResult.succeeded({**head, "found": True, "bytes": len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8")),
                                       "message": {"partition": 0, "offset": int(offset), "timestamp": caught.get("timestamp"),
@@ -319,9 +347,9 @@ class StubKafkaInspector(KafkaInspectorPort):
             return ProbeResult.succeeded(recorded, source=source, clock=self._clock,
                                          truncated_reason=(f"{recorded.get('stopped')}에서 멈췄다 — 다 못 셌다" if recorded.get("stopped") else None))
         if topic in self._replayed or (topic not in self._ends and self._outside):
-            return ProbeResult.failed(f"스냅샷 밖 — {topic}의 유형 세기(인자 {json.dumps(args, ensure_ascii=False)})는 안 떴다", source=source, clock=self._clock)
+            return ProbeResult.failed(f"스냅샷 밖 — {topic}의 유형 세기(인자 {json.dumps(args, ensure_ascii=False)})는 안 떴다", source=source, clock=self._clock, error_code="not_recorded")
         if topic not in self._ends:
-            return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {topic}", source=source, clock=self._clock)
+            return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {topic}", source=source, clock=self._clock, error_code="failed")
         called = self._clock()
         tally = TypeTally(topic, field=field, values=values, max_messages=max_messages, max_seconds=max_seconds, tz=called.tzinfo, called_at=called.isoformat(),
                           sample_ages=sample_ages, sample_messages=sample_messages, sample_seconds=sample_seconds)
@@ -343,7 +371,7 @@ class StubKafkaInspector(KafkaInspectorPort):
     async def offsets(self, topic: str) -> ProbeResult:
         source = f"stub-kafka:offsets {topic}"
         if topic not in self._ends:
-            return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {topic}", source=source, clock=self._clock)
+            return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {topic}", source=source, clock=self._clock, error_code="failed")
         first, last = self._begins[topic], self._ends[topic]
         return ProbeResult.succeeded({"topic": topic, "partitions": [{"partition": 0, "begin": first, "end": last}], "messages": last - first},
                                      source=source, clock=self._clock)
@@ -416,16 +444,16 @@ class StubRestProber(RestProberPort):
         spec = self._cfg.entries.get(entry) if self._cfg else None
         if spec is None:
             return ProbeResult.failed(f"등재되지 않은 항목 — {entry}",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="bad_request")
         params, problems, _ = prepare_params(spec, params)
         if problems:
             return ProbeResult.failed("파라미터 거부 — " + "; ".join(problems),
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="bad_request")
         if entry not in self._responses:
             if self._outside:
-                return ProbeResult.failed(f"스냅샷 밖 — {entry}는 안 떴다", source=source, clock=self._clock)
+                return ProbeResult.failed(f"스냅샷 밖 — {entry}는 안 떴다", source=source, clock=self._clock, error_code="not_recorded")
             return ProbeResult.failed("HTTP 404 — 스텁에 준비된 응답이 없다",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="site_refused")
         seeded = self._responses[entry]
         if isinstance(seeded, dict) and set(seeded) == {"captures"}:
             # 인자별 캡처(R3-5v ①) — REST는 인자마다 다른 사실이다. 같은 정규화를 거친 인자끼리 대조한다.
@@ -436,11 +464,11 @@ class StubRestProber(RestProberPort):
                     seeded = capture.get("response")
                     break
             else:
-                return ProbeResult.failed(f"스냅샷 밖 — {entry}는 이 인자로 안 떴다({params})", source=source, clock=self._clock)
+                return ProbeResult.failed(f"스냅샷 밖 — {entry}는 이 인자로 안 떴다({params})", source=source, clock=self._clock, error_code="not_recorded")
         elif self._outside:
             # 재생에서 인자 없는 응답은 안 쓴다 — 다른 라인을 물은 질의에 이 라인의 행이 가면 틀린 사실이다.
             return ProbeResult.failed(f"스냅샷 형식 — {entry}의 응답에 인자가 없다(captures 꼴로 떠야 인자를 대조한다)",
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="not_recorded")
         return ProbeResult.succeeded(
             {"request": {"method": spec.method, "path": spec.path, "params": params},
              "status": 200, "response": seeded},

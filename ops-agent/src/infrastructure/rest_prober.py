@@ -33,8 +33,9 @@ from urllib.request import proxy_bypass_environment
 
 from src.config.schema_site import RestConfig, RestEntry
 from src.domain.base import Clock
-from src.domain.envelope import ProbeResult
+from src.domain.envelope import ErrorCode, ProbeResult
 from src.domain.ports import RestProberPort
+from src.infrastructure.error_code import error_code
 from src.infrastructure.fallback import ORIGIN_CONNECT_S, ProxyAlsoFailed, Route
 
 _PY_TYPES = {"str": str, "int": int, "float": (int, float), "bool": bool, "list": list}
@@ -104,6 +105,11 @@ def prepare_params(entry: RestEntry, params: dict) -> tuple[dict, list[str], lis
     return normalized, param_problems(entry, normalized), wrapped
 
 
+def status_code(status: int) -> ErrorCode:
+    """HTTP 4xx·5xx의 갈래 — 4xx는 대상이 이 요청을 거절한 것(인증·권한·없는 경로·틀린 body)이고, 5xx는 대상이 까닭을 안 말한 실패다."""
+    return "site_refused" if status < 500 else "failed"
+
+
 def connect_failure(exc: BaseException) -> bool:
     """httpx의 접속 단계 오류 — 연결 거부·이름 해석 실패(`ConnectError`), 접속 타임아웃(`ConnectTimeout`). 응답(4xx·5xx)과 읽기 타임아웃은 붙은 뒤의 일이다."""
     import httpx
@@ -134,13 +140,13 @@ class RealRestProber(RestProberPort):
             known = ", ".join(sorted(self._cfg.entries)) or "(없음)"
             return ProbeResult.failed(
                 f"등재되지 않은 항목 — {entry}. 호출 가능: {known}",
-                source=source, clock=self._clock)
+                source=source, clock=self._clock, error_code="bad_request")
 
         params, problems, wrapped = prepare_params(spec, params)
         if problems:
             # 소켓에 나가기 **전에** 거부한다.
             return ProbeResult.failed("파라미터 거부 — " + "; ".join(problems),
-                                      source=source, clock=self._clock)
+                                      source=source, clock=self._clock, error_code="bad_request")
 
         url = f"{self._cfg.base_url}{spec.path}"
         source = f"rest:{entry} {spec.method} {spec.path} {params}"
@@ -161,7 +167,7 @@ class RealRestProber(RestProberPort):
             if response.status_code >= 400:
                 return ProbeResult.failed(
                     f"HTTP {response.status_code} — {response.text[:300]}",
-                    source=marked, clock=self._clock)
+                    source=marked, clock=self._clock, error_code=status_code(response.status_code))
             request = {"method": spec.method, "path": spec.path, "params": params}
             if wrapped:
                 # 감싼 사실을 남긴다 — 사람이 준 것과 나간 것이 다르면 말해야 한다.
@@ -177,7 +183,8 @@ class RealRestProber(RestProberPort):
             at = f"{self._cfg.proxy_base_url}{spec.path}" if self._route.on_proxy else url
             hint = proxy_suspicion(at) if isinstance(last, httpx.TransportError) else ""
             return ProbeResult.failed(f"{type(exc).__name__}: {exc}{hint}",
-                                      source=source + self._route.mark(self._route.on_proxy), clock=self._clock)
+                                      source=source + self._route.mark(self._route.on_proxy), clock=self._clock,
+                                      error_code=error_code(exc))
 
 
 _PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")

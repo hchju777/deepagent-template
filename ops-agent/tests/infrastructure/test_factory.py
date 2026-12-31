@@ -1,4 +1,6 @@
 """어댑터 조립 — 스텁↔실구현 전환이 여기 하나뿐인가."""
+import pytest
+
 from src.config.schema_site import SiteConfig
 from src.infrastructure.factory import build_adapters
 
@@ -79,16 +81,16 @@ async def test_재생_스냅샷이면_스냅샷_밖_읽기는_없음이_아니�
     assert missing.status == "ok" and missing.data is None and missing.envelope.observed_at == at
     assert (await a.redis.ttl("k:2")).data == -2
     ttl = await a.redis.ttl("k:1")
-    assert ttl.status == "error" and ttl.error.startswith("스냅샷에 TTL이 없다")
+    assert ttl.status == "error" and ttl.error.startswith("스냅샷에 TTL이 없다") and ttl.error_code == "not_recorded"
     for got in (await a.mongo.find("alarm_events", {}), await a.mongo.count("alarm_events", {}), await a.mongo.list_collections(),
                 await a.kafka.tail("t.other"), await a.kafka.list_topics(), await a.kafka.group_offsets("g"),
                 await a.rest.query("lines", {})):
-        assert got.status == "error" and got.error.startswith("스냅샷 밖 — "), got.error
+        assert got.status == "error" and got.error.startswith("스냅샷 밖 — ") and got.error_code == "not_recorded", got
         assert got.envelope.observed_at == at
     assert (await a.kafka.offsets("t.main")).data["partitions"][0] == {"partition": 0, "begin": 10, "end": 12}
     partial = build_adapters(SITE, clock=clock, seeds={"snapshot": SNAP, "redis": {"k:1": "v"}, "mongo": {"alarm_events": [{"x": 1}]}})
     for got in (await partial.redis.get("k:2"), await partial.redis.scan("k:*"), await partial.redis.ttl("k:2")):
-        assert got.status == "error" and got.error.startswith("스냅샷 밖 — "), got.error
+        assert got.status == "error" and got.error.startswith("스냅샷 밖 — ") and got.error_code == "not_recorded", got
     assert (await partial.redis.get("k:1")).data["value"] == "v" and (await partial.mongo.count("alarm_events", {})).data == 1
     plain = build_adapters(SITE, clock=clock, seeds={"redis": {}})                     # 재생이 아니면 전처럼
     assert (await plain.redis.get("k:2")).data is None and (await plain.mongo.find("alarm_events", {})).data == []
@@ -105,10 +107,10 @@ async def test_재생_REST는_인자별로_뜬_응답만_답하고_인자_없는
     a = build_adapters(site, clock=clock, seeds={"snapshot": SNAP, "rest": caught})
     assert (await a.rest.query("lines", {"line": "L1"})).data["response"] == [{"line": "L1", "n": 3}]
     other = await a.rest.query("lines", {"line": "L2"})
-    assert other.status == "error" and other.error.startswith("스냅샷 밖 — lines는 이 인자로 안 떴다")
+    assert other.status == "error" and other.error.startswith("스냅샷 밖 — lines는 이 인자로 안 떴다") and other.error_code == "not_recorded"
     loose = build_adapters(site, clock=clock, seeds={"snapshot": SNAP, "rest": {"lines": [{"line": "L1"}]}})
     bare = await loose.rest.query("lines", {"line": "L1"})
-    assert bare.status == "error" and bare.error.startswith("스냅샷 형식 — lines의 응답에 인자가 없다")
+    assert bare.status == "error" and bare.error.startswith("스냅샷 형식 — lines의 응답에 인자가 없다") and bare.error_code == "not_recorded"
     old = build_adapters(site, clock=clock, seeds={"rest": {"lines": [{"line": "L1"}]}})
     assert (await old.rest.query("lines", {"line": "L2"})).data["response"] == [{"line": "L1"}]
     assert (await build_adapters(site, clock=clock, seeds={"rest": caught}).rest.query("lines", {"line": "L2"})).status == "error"
@@ -149,3 +151,16 @@ def test_Kafka_실구현에도_사이트와_스위치가_넘어간다(clock, mon
     assert (route.site, route.resource, route.armed) == ("mx/gumi", "kafka", True)
     monkeypatch.setenv("AGENT_PROXY_FALLBACK", "no")
     assert not build_adapters(proxied, clock=clock).kafka._route.armed
+
+
+@pytest.mark.parametrize("seeds", [None, {}])
+def test_도구_상한은_읽는_셋에_가고_안_주면_없다(clock, seeds):
+    """1-2 — 순찰·조사·리포트는 안 준다. 하나라도 빠지면 그 대상만 상한 없이 읽는데, 오류는 안 난다."""
+    from src.config.schema_tools import ToolLimits
+    site = SiteConfig.model_validate({"site": {"gbm": "mx", "fct": "gumi"}, "infra": {
+        "redis": {"url": "redis://h:6379"}, "mongodb": {"url": "mongodb://h:27017", "database": "d"},
+        "kafka": {"consumer": {"bootstrap_server": ["h:9092"], "topic": {"t": "t"}}}}})
+    limits = ToolLimits(mongo_rows=7)
+    capped, plain = build_adapters(site, clock=clock, seeds=seeds, limits=limits), build_adapters(site, clock=clock, seeds=seeds)
+    for name in ("redis", "mongo", "kafka"):
+        assert getattr(capped, name)._limits is limits and getattr(plain, name)._limits is None, name

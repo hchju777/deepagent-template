@@ -13,6 +13,7 @@ from pydantic import Field
 
 from src.config.schema_llm import LlmConfig
 from src.config.schema_mail import MailConfig
+from src.config.schema_tools import ToolLimits
 from src.domain.base import StrictModel
 
 
@@ -107,6 +108,7 @@ class AppConfig(StrictModel):
     # 메일도 사이트를 가로질러 하나다 — 보고서 수신자는 법인이 아니라 조직이 정한다.
     mail: MailConfig = MailConfig()
     investigation: InvestigationConfig = InvestigationConfig()
+    tools: ToolLimits = ToolLimits()
 
     def llm_for(self, role: str) -> LlmConfig | None:
         """그 역할의 실효 LLM 설정 — 기본 `llm` 위에 역할의 기본값(`_ROLE_DEFAULTS`), 그 위에 역할의 덮어쓰기를 얹어 **다시

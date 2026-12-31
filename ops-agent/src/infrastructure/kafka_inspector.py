@@ -47,10 +47,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.config.schema_site import KafkaConsumerConfig
+from src.config.schema_tools import ToolLimits
 from src.domain.base import Clock
 from src.domain.envelope import ProbeResult
 from src.domain.jsonpath import select
 from src.domain.ports import KafkaInspectorPort
+from src.infrastructure.error_code import error_code
 from src.infrastructure.fallback import ORIGIN_CONNECT_S, Route
 
 DEFAULT_TAIL = 10
@@ -152,6 +154,26 @@ class TypeTally:
                 **{k: full[k] for k in ("counted", "with_field", "matched", "first_at", "last_at", "latest")}}
 
 
+def record_bytes(record) -> int:
+    return len(record.key or b"") + len(record.value or b"")
+
+
+def messages_over(limit: Any, limits: ToolLimits | None) -> str:
+    """도구 상한보다 많이 달라고 했으면 거절하는 글, 아니면 빈 문자열. 진짜와 가짜(`stubs`)가 같은 함수를 쓴다."""
+    # 숫자가 아닌 limit는 여기서 안 본다 — 비교가 던지고, 이 자리는 `try` 밖이다.
+    if limits is None or not isinstance(limit, (int, float)) or limit <= limits.kafka_messages:
+        return ""
+    return f"limit={limit}은 상한 {limits.kafka_messages}건(kafka_messages)을 넘는다 — 안 읽었다"
+
+
+def bytes_over(received: int, limits: ToolLimits | None) -> str:
+    """받은 바이트가 상한을 넘으면 거절하는 글. 받은 데까지만 주지 않는 까닭: 앞에서부터 받으므로 빠지는 것이 가장 최근 메시지다 — `tail`이 물은 바로 그것."""
+    if limits is None or received <= limits.kafka_bytes:
+        return ""
+    return (f"메시지를 {received:,}바이트까지 받고 그만뒀다 — 상한 {limits.kafka_bytes:,}바이트(kafka_bytes). 최근 것이 빠지므로 받은 데까지만 주지 않는다. "
+            f"limit를 줄여라")
+
+
 # 이 읽기가 시작한 클라이언트들 — 읽기(태스크)마다 따로라 동시 읽기가 안 섞인다. 프록시 경로가 실패하면 그것들이 받은 브로커 주소를 오류에 싣는다.
 _STARTED: ContextVar[list | None] = ContextVar("kafka_started", default=None)
 
@@ -194,11 +216,12 @@ def _advertised(clients) -> list[str]:
 
 class RealKafkaInspector(KafkaInspectorPort):
     def __init__(self, cfg: KafkaConsumerConfig, *, clock: Clock, site: str = "", fallback: bool = True, pinned: set | None = None,
-                 opener=None, asker=None):
+                 opener=None, asker=None, limits: ToolLimits | None = None):
         """`opener(host, port)`·`asker(host, port)`는 원 부트스트랩 TCP 시험·메타데이터 시험의 이음매다 — 프로덕션에서는 None이고 `asyncio.open_connection`·
         `_ask_metadata`를 쓴다."""
         self._cfg = cfg
         self._clock = clock
+        self._limits = limits
         self._route = Route(site, "kafka", cfg.proxy_bootstrap_server, enabled=fallback, pinned=pinned)
         self._opener = opener or _open_tcp
         self._asker = asker or _ask_metadata
@@ -208,6 +231,9 @@ class RealKafkaInspector(KafkaInspectorPort):
     @property
     def _brokers(self) -> list[str]:
         return list(self._cfg.proxy_bootstrap_server if self._route.on_proxy else self._cfg.bootstrap_server)
+
+    def _raised(self, exc: BaseException, source: str) -> ProbeResult:
+        return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source=source, clock=self._clock, error_code=error_code(exc))
 
     async def _started(self, client) -> None:
         made = _STARTED.get()
@@ -257,7 +283,7 @@ class RealKafkaInspector(KafkaInspectorPort):
                 update["error"] = f"원 {origin} → 프록시 {result.error}{self._advertised_note(_STARTED.get())}"
             return result.model_copy(update=update)
         except Exception as exc:                                   # noqa: BLE001 — 본문은 던지지 않는다; 마지막 방어선
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source="kafka" + self._route.mark(self._route.on_proxy), clock=self._clock)
+            return self._raised(exc, "kafka" + self._route.mark(self._route.on_proxy))
         finally:
             _STARTED.reset(token)
 
@@ -277,7 +303,21 @@ class RealKafkaInspector(KafkaInspectorPort):
         return await self._go(self._list_topics)
 
     async def tail(self, topic: str, *, limit: int = DEFAULT_TAIL) -> ProbeResult:
-        return await self._go(lambda: self._tail(topic, limit=limit))
+        def read():
+            return self._go(lambda: self._tail(topic, limit=limit))
+        if self._limits is None:
+            return await read()
+        source = f"kafka:tail {self.resolve_topic(topic)} limit={limit}"
+        over = messages_over(limit, self._limits)
+        if over:
+            return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
+        seconds = self._limits.kafka_seconds
+        try:
+            # 안의 시간 상한(`TAIL_WAIT_S`)은 메시지를 모으는 동안만 잰다. aiokafka의 요청 타임아웃은 40초라 접속·메타데이터에서 그보다 오래 걸릴 수 있다.
+            return await asyncio.wait_for(read(), seconds)
+        except asyncio.TimeoutError as exc:
+            return ProbeResult.failed(f"{seconds:g}초 안에 안 끝났다(kafka_seconds)", source=source + self._route.mark(self._route.on_proxy),
+                                      clock=self._clock, error_code=error_code(exc))
 
     async def message_at(self, topic: str, partition: int, offset: int) -> ProbeResult:
         return await self._go(lambda: self._message_at(topic, partition, offset))
@@ -330,8 +370,7 @@ class RealKafkaInspector(KafkaInspectorPort):
             return ProbeResult.succeeded({"group": group, "total_lag": total, "partitions": rows},
                                          source=source, clock=self._clock)
         except Exception as exc:                                   # noqa: BLE001
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}",
-                                      source=source, clock=self._clock)
+            return self._raised(exc, source)
         finally:
             for client in (consumer, admin):
                 if client is None:
@@ -350,8 +389,8 @@ class RealKafkaInspector(KafkaInspectorPort):
         from aiokafka.admin import AIOKafkaAdminClient
 
         admin = AIOKafkaAdminClient(bootstrap_servers=self._brokers)
-        await self._started(admin)
         try:
+            await self._started(admin)          # `try` 안에서 — 붙는 중에 도구의 시간 상한이 끊을 수 있다
             described = await admin.describe_topics([topic])
             if not described or described[0].get("error_code"):
                 return []
@@ -382,8 +421,7 @@ class RealKafkaInspector(KafkaInspectorPort):
                 sorted(n for n in names if not n.startswith("__")),
                 source=source, clock=self._clock)
         except Exception as exc:                                   # noqa: BLE001
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}",
-                                      source=source, clock=self._clock)
+            return self._raised(exc, source)
         finally:
             if admin is not None:
                 try:
@@ -402,12 +440,13 @@ class RealKafkaInspector(KafkaInspectorPort):
             partitions = await self._partitions_of(actual)
             if not partitions:
                 return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {actual}",
-                                          source=source, clock=self._clock)
+                                          source=source, clock=self._clock, error_code="failed")
 
+            capped = {} if self._limits is None else {"fetch_max_bytes": self._limits.kafka_bytes}
             consumer = AIOKafkaConsumer(bootstrap_servers=self._brokers,
                                         group_id=None,              # ← 그룹에 안 들어간다
                                         enable_auto_commit=False,   # ← 커밋도 안 한다
-                                        auto_offset_reset="earliest")
+                                        auto_offset_reset="earliest", **capped)
             await self._started(consumer)
 
             tps = [TopicPartition(actual, p) for p in partitions]
@@ -431,7 +470,7 @@ class RealKafkaInspector(KafkaInspectorPort):
             wanted = min(limit, sum(ends[tp] - max(begins[tp], ends[tp] - per_partition) for tp in tps))
             # `wanted`를 다 받았다 = 모든 파티션이 끝 오프셋에 닿았다(끝에서 뒤로 간 자리부터 차례로 읽으므로).
             records: list = []
-            empties = 0
+            empties = received = 0
             deadline = time.monotonic() + TAIL_WAIT_S
             while len(records) < wanted and time.monotonic() < deadline:
                 batches = await consumer.getmany(timeout_ms=1000, max_records=wanted - len(records))
@@ -443,6 +482,10 @@ class RealKafkaInspector(KafkaInspectorPort):
                     continue
                 empties = 0
                 records.extend(got)
+                received += sum(record_bytes(record) for record in got)
+                over = bytes_over(received, self._limits)
+                if over:
+                    return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
             messages = [_render(record) for record in records]
             messages.sort(key=lambda m: (m["partition"], m["offset"]))
             short = len(messages) < wanted
@@ -453,8 +496,7 @@ class RealKafkaInspector(KafkaInspectorPort):
                 truncated_reason=(f"{why} 뒤 {len(messages)}건만(받을 수 있던 것 {wanted}건) — 더 있을 수 있다" if short
                                   else f"끝에서 {limit}건만" if len(messages) >= limit else None))
         except Exception as exc:                                   # noqa: BLE001
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}",
-                                      source=source, clock=self._clock)
+            return self._raised(exc, source)
         finally:
             if consumer is not None:
                 try:
@@ -499,7 +541,7 @@ class RealKafkaInspector(KafkaInspectorPort):
                 record = got[0]
             if record is None:
                 return ProbeResult.failed(f"오프셋 {offset}은 보존 범위({begin}~{end}) 안인데 브로커가 빈 응답 {EMPTY_POLLS}번 — 모른다",
-                                          source=source, clock=self._clock)
+                                          source=source, clock=self._clock, error_code="failed")
             if record.offset != offset:
                 # 압축·삭제로 빈 오프셋에 seek하면 브로커는 그 다음 레코드를 준다 — 그건 그 메시지가 아니다.
                 return ProbeResult.succeeded({**head, "found": False, "message": None, "bytes": 0,
@@ -508,8 +550,7 @@ class RealKafkaInspector(KafkaInspectorPort):
             return ProbeResult.succeeded({**head, "found": True, "message": _render(record), "bytes": len(record.value or b"")},
                                          source=source, clock=self._clock)
         except Exception as exc:                                   # noqa: BLE001
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}",
-                                      source=source, clock=self._clock)
+            return self._raised(exc, source)
         finally:
             if consumer is not None:
                 try:
@@ -530,7 +571,7 @@ class RealKafkaInspector(KafkaInspectorPort):
 
             partitions = await self._partitions_of(actual)
             if not partitions:
-                return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {actual}", source=source, clock=self._clock)
+                return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {actual}", source=source, clock=self._clock, error_code="failed")
             consumer = AIOKafkaConsumer(bootstrap_servers=self._brokers,
                                         group_id=None,              # ← 그룹에 안 들어간다
                                         enable_auto_commit=False,   # ← 커밋도 안 한다
@@ -616,7 +657,7 @@ class RealKafkaInspector(KafkaInspectorPort):
             return ProbeResult.succeeded(result, source=source, clock=self._clock,
                                          truncated_reason=(f"{cut}에서 멈췄다 — 다 못 셌다" if cut else None))
         except Exception as exc:                                   # noqa: BLE001
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source=source, clock=self._clock)
+            return self._raised(exc, source)
         finally:
             if consumer is not None:
                 try:
@@ -718,7 +759,7 @@ class RealKafkaInspector(KafkaInspectorPort):
 
             partitions = await self._partitions_of(actual)
             if not partitions:
-                return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {actual}", source=source, clock=self._clock)
+                return ProbeResult.failed(f"토픽이 없거나 파티션을 못 찾았다 — {actual}", source=source, clock=self._clock, error_code="failed")
             tps = [TopicPartition(actual, p) for p in partitions]
             consumer = AIOKafkaConsumer(bootstrap_servers=self._brokers, group_id=None, enable_auto_commit=False)
             await self._started(consumer)
@@ -729,7 +770,7 @@ class RealKafkaInspector(KafkaInspectorPort):
             return ProbeResult.succeeded({"topic": actual, "partitions": rows, "messages": sum(r["end"] - r["begin"] for r in rows)},
                                          source=source, clock=self._clock)
         except Exception as exc:                                   # noqa: BLE001
-            return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source=source, clock=self._clock)
+            return self._raised(exc, source)
         finally:
             if consumer is not None:
                 try:

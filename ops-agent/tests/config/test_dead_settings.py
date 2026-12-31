@@ -30,7 +30,7 @@ from pathlib import Path
 import pydantic
 
 from src.config import (schema_app, schema_llm, schema_mail, schema_report,
-                        schema_schedule, schema_site)
+                        schema_schedule, schema_site, schema_tools)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -40,13 +40,17 @@ ALLOWED: dict[str, str] = {
     # 한다(`test_schema_site.test_접속_코드는_dev_url을_읽지_않는다`가 지킨다). "읽는 곳이 없는 칸"이지만 조용히 거짓말하는 칸이 아니다 — 안 읽는 것이 계약이다.
     "RedisConfig.dev_url": "운영 주소 기록용 — 접속은 url만, 읽는 곳이 없어야 한다",
     "MongoConfig.dev_url": "운영 주소 기록용 — 접속은 url만, 읽는 곳이 없어야 한다",
+    # 도구 서버가 읽을 칸(1-2) — 어댑터 하나가 아니라 부름 하나·사이트 하나를 보는 상한이라 서버가 쥔다. 서버가 읽기 시작하면 아래 시험이 여기서 지우라고 한다.
+    **{name: "도구 서버가 읽는다 — 아직 없다" for name in (
+        "AppConfig.tools", "ToolLimits.call_seconds", "ToolLimits.result_bytes", "ToolLimits.per_site", "ToolLimits.kafka_per_site",
+        "ToolLimits.code_parallel")},
 }
 
 
 def _models() -> list[type[pydantic.BaseModel]]:
     found = []
     for module in (schema_app, schema_report, schema_schedule, schema_llm,
-                   schema_mail, schema_site):
+                   schema_mail, schema_site, schema_tools):
         for _, obj in inspect.getmembers(module, inspect.isclass):
             if (issubclass(obj, pydantic.BaseModel)
                     and obj.__module__ == module.__name__):
@@ -104,6 +108,12 @@ def test_읽는_곳이_없는_설정_항목은_없다():
         f"선언만 되고 읽는 곳이 없는 설정 항목 — {dead}. "
         "배선하거나 빼라. 사람이 적어도 아무 일이 안 일어나는 칸은 조용히 거짓말을 한다"
         " (`timezone`이 실제로 그랬다). 동적으로 읽는다면 ALLOWED에 이유와 함께 적어라")
+
+
+def test_허용_목록의_칸은_아직_안_읽힌다():
+    """읽기 시작한 칸이 목록에 남으면, 나중에 그 읽는 코드가 사라져도 아무도 모른다."""
+    stale = [name for name in ALLOWED if _is_read(name.partition(".")[2])]
+    assert not stale, f"이제 읽는다 — ALLOWED에서 지워라: {stale}"
 
 
 def test_모델을_실제로_찾는다():

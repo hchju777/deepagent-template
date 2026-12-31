@@ -29,6 +29,19 @@ from pydantic import model_validator
 from src.domain.base import Clock, StrictModel
 
 
+# 실패의 갈래. 문장은 사람이 읽고, 코드는 도구를 부른 쪽이 "다시 부를까, 고쳐 부를까, 그만둘까"를 가르는 데 쓴다.
+ErrorCode = Literal[
+    "site_unreachable",      # 못 붙었다
+    "site_timeout",          # 붙었는데 제때 안 끝났다
+    "site_refused",          # 대상이 거절했다 — 인증·권한·명령 오류
+    "decode_failed",         # 받은 것을 못 풀었다
+    "bad_request",           # 요청이 틀렸다 — 그대로 다시 불러도 같다
+    "rejected_limit",        # 상한을 넘어 우리가 거절했다 — 좁혀서 다시
+    "not_recorded",          # 재생 스냅샷에 안 떠 있다 — 대상에 없다는 뜻이 아니다
+    "failed",                # 그 밖
+]
+
+
 class Envelope(StrictModel):
     """관측의 메타데이터 — 언제 봤고, 본 것이 전부인가."""
 
@@ -59,6 +72,8 @@ class ProbeResult(StrictModel):
     source: str
     data: Any = None
     error: str | None = None
+    # 도구가 읽는 넷(redis·mongo·kafka·rest)의 실패에는 있다. None인 실패는 아직 갈래를 안 매긴 것이다(코드 읽기, 실행기 자신의 거절).
+    error_code: ErrorCode | None = None
 
     @model_validator(mode="after")
     def _status_and_error_must_agree(self):
@@ -66,6 +81,8 @@ class ProbeResult(StrictModel):
             raise ValueError("status=error면 error 원인이 필요하다")
         if self.status == "ok" and self.error:
             raise ValueError("status=ok면 error가 없어야 한다")
+        if self.status == "ok" and self.error_code:
+            raise ValueError("status=ok면 error_code가 없어야 한다")
         return self
 
     # ── 생성 헬퍼 ────────────────────────────────────────────────
@@ -83,7 +100,7 @@ class ProbeResult(StrictModel):
                               truncated_reason=truncated_reason))
 
     @classmethod
-    def failed(cls, error: str, *, source: str, clock: Clock) -> "ProbeResult":
+    def failed(cls, error: str, *, source: str, clock: Clock, error_code: ErrorCode | None = None) -> "ProbeResult":
         """읽기에 실패했다 — 이것도 정상적인 반환이다. 던지지 않는다."""
-        return cls(status="error", error=error, source=source,
+        return cls(status="error", error=error, error_code=error_code, source=source,
                    envelope=Envelope(observed_at=clock()))

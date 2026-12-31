@@ -3365,7 +3365,7 @@ CASES += [
  ("범위 읽기를 리드 목록에 보인다", B, "_WALK_READS = {\"kafka.message_at\", \"kafka.offsets\"}", "_WALK_READS = {\"kafka.message_at\"}", [CATALOG_WALK_T]),
  ("스텁 범위가 보존 시작을 안 본다", ST, "        first, last = self._begins[topic], self._ends[topic]\n", "        first, last = 0, self._ends[topic] - self._begins[topic]\n", [STUB_MSG_T]),
  ("실어댑터 범위가 남은 수를 끝 오프셋으로 센다", KI, "            return ProbeResult.succeeded({\"topic\": actual, \"partitions\": rows, \"messages\": sum(r[\"end\"] - r[\"begin\"] for r in rows)},", "            return ProbeResult.succeeded({\"topic\": actual, \"partitions\": rows, \"messages\": sum(r[\"end\"] for r in rows)},", [KI_OFFSETS_T]),
- ("실어댑터 범위가 파티션 없음을 넘긴다", KI, "            if not partitions:\n                return ProbeResult.failed(f\"토픽이 없거나 파티션을 못 찾았다 — {actual}\", source=source, clock=self._clock)\n            tps = [TopicPartition(actual, p) for p in partitions]", "            tps = [TopicPartition(actual, p) for p in partitions]", [KI_OFFSETS_T]),
+ ("실어댑터 범위가 파티션 없음을 넘긴다", KI, "            if not partitions:\n                return ProbeResult.failed(f\"토픽이 없거나 파티션을 못 찾았다 — {actual}\", source=source, clock=self._clock, error_code=\"failed\")\n            tps = [TopicPartition(actual, p) for p in partitions]", "            tps = [TopicPartition(actual, p) for p in partitions]", [KI_OFFSETS_T]),
 ]
 
 # ── 12a-R3-5p ①-b·c — 없는 키의 쓰는 클래스·구독 토픽·범위 홉 ──
@@ -3611,14 +3611,14 @@ REPLAY_WALK_T = "tests/test_cli_case_walk.py::test_case_walk은_재생_스냅샷
 REPLAY_PEER_T = "tests/test_cli_case_walk.py::test_재생에서_다른_사이트_리더는_안_뜬_키를_없음으로_보지_않고_그_사이트를_못_읽은_것으로_넘긴다"
 INTAKE_SCAN_T = "tests/application/test_intake_map.py::test_템플릿_scan이_실패해_후보가_없으면_선언_키를_모른다가_아니라_scan_실패를_적는다"
 CASES += [
- ("재생이 안 뜬 Redis 키를 없음으로 답한다", ST, "            if self._outside:\n                return ProbeResult.failed(f\"스냅샷 밖 — 키 {key}는 안 떴다\", source=source, clock=self._clock)\n            return ProbeResult.succeeded(None, source=source, clock=self._clock)\n", "            return ProbeResult.succeeded(None, source=source, clock=self._clock)\n", [REPLAY_T]),
+ ("재생이 안 뜬 Redis 키를 없음으로 답한다", ST, "            if self._outside:\n                return ProbeResult.failed(f\"스냅샷 밖 — 키 {key}는 안 떴다\", source=source, clock=self._clock, error_code=\"not_recorded\")\n            return ProbeResult.succeeded(None, source=source, clock=self._clock)\n", "            return ProbeResult.succeeded(None, source=source, clock=self._clock)\n", [REPLAY_T]),
  ("재생의 관측 시각이 지금이다", ST, "    at = snapshot.captured_at\n    return lambda: at\n", "    return clock\n", [REPLAY_T]),
  ("있는 키의 TTL을 재생에서도 만료 없음으로 답한다", ST, "            if self._snapshot is not None:\n", "            if False:\n", [REPLAY_T]),
- ("Kafka 띄엄 오프셋의 빈 자리를 보존 범위 밖으로 답한다", ST, "        if caught is None:\n            return ProbeResult.failed(f\"스냅샷 밖 — {topic}[0]@{int(offset)}는 안 떴다(뜬 오프셋 {len(self._caught[topic])}개)\",\n                                      source=source, clock=self._clock)\n", "        if caught is None:\n            return ProbeResult.succeeded({**head, \"found\": False, \"message\": None, \"bytes\": 0, \"note\": \"보존 범위 밖\"}, source=source, clock=self._clock)\n", [KAFKA_SPARSE_T]),
+ ("Kafka 띄엄 오프셋의 빈 자리를 보존 범위 밖으로 답한다", ST, "        if caught is None:\n            return ProbeResult.failed(f\"스냅샷 밖 — {topic}[0]@{int(offset)}는 안 떴다(뜬 오프셋 {len(self._caught[topic])}개)\",\n                                      source=source, clock=self._clock, error_code=\"not_recorded\")\n", "        if caught is None:\n            return ProbeResult.succeeded({**head, \"found\": False, \"message\": None, \"bytes\": 0, \"note\": \"보존 범위 밖\"}, source=source, clock=self._clock)\n", [KAFKA_SPARSE_T]),
  ("Kafka 재생 꼴의 end를 안 본다", ST, "            if isinstance(seed, dict) and \"end\" in seed:\n", "            if False:\n", [KAFKA_SPARSE_T, REPLAY_T]),
  ("꼬리의 안 뜬 오프셋을 건너뛴다", ST, "        missing = [o for o in want if o not in caught]\n", "        missing, want = [], [o for o in want if o in caught]\n", [KAFKA_SPARSE_T]),
  ("재생 Mongo가 안 뜬 컬렉션을 빈 결과로 답한다", ST, "        if self._outside and collection not in self._collections:\n", "        if False:\n", [REPLAY_T]),
- ("재생 Kafka가 안 뜬 토픽의 꼬리를 빈 목록으로 답한다", ST, "            if self._outside:\n                return ProbeResult.failed(f\"스냅샷 밖 — 토픽 {topic}은 안 떴다\", source=source, clock=self._clock)\n", "", [REPLAY_T]),
+ ("재생 Kafka가 안 뜬 토픽의 꼬리를 빈 목록으로 답한다", ST, "            if self._outside:\n                return ProbeResult.failed(f\"스냅샷 밖 — 토픽 {topic}은 안 떴다\", source=source, clock=self._clock, error_code=\"not_recorded\")\n", "", [REPLAY_T]),
  ("REST 캡처의 인자를 안 본다", ST, "                if json.dumps(theirs, sort_keys=True, ensure_ascii=False, default=str) == asked:\n", "                if True:\n", [REPLAY_REST_T]),
  ("재생 REST가 인자 없는 응답을 쓴다", ST, "        elif self._outside:\n", "        elif False:\n", [REPLAY_REST_T, REPLAY_WALK_T]),
  ("조립이 재생 머리를 스텁에 안 넘긴다", ROOT / "src/infrastructure/factory.py", "        snapshot = snapshot_of(seeds)\n", "        snapshot = None\n", [REPLAY_T]),
@@ -4292,18 +4292,18 @@ CASES += [
  ('redis 읽기 타임아웃도 프록시로 대체한다', RR, ' and "connecting to" in str(exc)', '', ['tests/infrastructure/test_redis_reader.py::test_redis_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다', 'tests/infrastructure/test_redis_reader.py::test_redis_원이_한_번_답한_뒤의_읽기_시간_초과는_대체하지_않는다']),
  ('redis 프록시 클라이언트를 원 주소로 연다', RR, '                self._proxy_client = self._open(self._cfg.proxy_url, short=False)\n', '                self._proxy_client = self._open(self._cfg.url, short=False)\n', ['tests/infrastructure/test_redis_reader.py::test_redis_원이_접속_단계에서_실패하면_프록시로_읽고_고정해_다음엔_원을_다시_안_친다']),
  ('redis 읽은 경로를 source에 안 남긴다', RR, '        return got, source + self._route.mark(proxy)\n', '        return got, source\n', ['tests/infrastructure/test_redis_reader.py::test_redis_원이_되면_원으로_읽고_원_접속은_짧은_타임아웃에_재시도_없음이고_source에_경로가_남는다', 'tests/infrastructure/test_redis_reader.py::test_redis_원이_접속_단계에서_실패하면_프록시로_읽고_고정해_다음엔_원을_다시_안_친다']),
- ('redis 실패한 경로를 source에 안 남긴다', RR, 'source=source + self._route.mark(self._route.on_proxy), clock=self._clock)', 'source=source, clock=self._clock)', ['tests/infrastructure/test_redis_reader.py::test_redis_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
+ ('redis 실패한 경로를 source에 안 남긴다', RR, 'source=source + self._route.mark(self._route.on_proxy), clock=self._clock,', 'source=source, clock=self._clock,', ['tests/infrastructure/test_redis_reader.py::test_redis_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
  ('mongo 원 접속을 짧게 안 한다', MGR, '            if not proxy and self._route.armed:\n', '            if False:\n', ['tests/infrastructure/test_mongo_reader.py::test_mongo_원이_되면_원으로_읽고_원_접속은_짧은_타임아웃이고_source에_경로가_남는다']),
  ('mongo 프록시에도 짧은 접속을 쓴다', MGR, '            if not proxy and self._route.armed:\n', '            if self._route.armed:\n', ['tests/infrastructure/test_mongo_reader.py::test_mongo_원이_서버를_못_고르면_프록시로_읽고_고정해_다음엔_원을_다시_안_친다']),
  ('mongo 서버 선택 밖의 실패도 프록시로 대체한다', MGR, '    return isinstance(exc, ServerSelectionTimeoutError)\n', '    return isinstance(exc, Exception)\n', ['tests/infrastructure/test_mongo_reader.py::test_mongo_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
  ('mongo 프록시 클라이언트를 원 주소로 연다', MGR, 'self._client_factory(self._cfg.proxy_url if proxy else self._cfg.url, **kwargs)', 'self._client_factory(self._cfg.url, **kwargs)', ['tests/infrastructure/test_mongo_reader.py::test_mongo_원이_서버를_못_고르면_프록시로_읽고_고정해_다음엔_원을_다시_안_친다']),
  ('mongo 읽은 경로를 source에 안 남긴다', MGR, '        return got, self._route.mark(proxy)\n', '        return got, ""\n', ['tests/infrastructure/test_mongo_reader.py::test_mongo_원이_되면_원으로_읽고_원_접속은_짧은_타임아웃이고_source에_경로가_남는다', 'tests/infrastructure/test_mongo_reader.py::test_mongo_원이_서버를_못_고르면_프록시로_읽고_고정해_다음엔_원을_다시_안_친다']),
- ('mongo 실패한 경로를 source에 안 남긴다', MGR, 'source=source + self._route.mark(self._route.on_proxy), clock=self._clock)', 'source=source, clock=self._clock)', ['tests/infrastructure/test_mongo_reader.py::test_mongo_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
+ ('mongo 실패한 경로를 source에 안 남긴다', MGR, 'source=source + self._route.mark(self._route.on_proxy), clock=self._clock,', 'source=source, clock=self._clock,', ['tests/infrastructure/test_mongo_reader.py::test_mongo_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
  ('빈 예비 주소를 형식 검사에 넣는다', SS, '    return None if isinstance(v, str) and not v.strip() else v\n', '    return v\n', ['tests/config/test_schema_site.py::test_redis와_mongodb의_proxy_url은_선택이고_빈_값은_프록시_없음이며_형식은_값이_있을_때만_본다']),
  ('redis 예비 주소의 형식을 안 본다', SS, '    @field_validator("url", "dev_url", "proxy_url")\n    @classmethod\n    def _scheme(cls, v: str | None) -> str | None:\n        if v is not None and not v.startswith(("redis://"', '    @field_validator("url", "dev_url")\n    @classmethod\n    def _scheme(cls, v: str | None) -> str | None:\n        if v is not None and not v.startswith(("redis://"', ['tests/config/test_schema_site.py::test_redis와_mongodb의_proxy_url은_선택이고_빈_값은_프록시_없음이며_형식은_값이_있을_때만_본다']),
  ('factory가 어댑터에 사이트를 안 넘긴다', FCT, '    where, on = str(site.site), (fallback_on() if fallback is None else fallback)\n', '    where, on = "", (fallback_on() if fallback is None else fallback)\n', ['tests/infrastructure/test_factory.py::test_실구현에는_사이트와_프록시_예비_접속_스위치가_넘어가고_스위치는_인자가_없으면_env에서_읽는다']),
  ('factory가 env 스위치를 안 읽는다', FCT, '    where, on = str(site.site), (fallback_on() if fallback is None else fallback)\n', '    where, on = str(site.site), (True if fallback is None else fallback)\n', ['tests/infrastructure/test_factory.py::test_실구현에는_사이트와_프록시_예비_접속_스위치가_넘어가고_스위치는_인자가_없으면_env에서_읽는다']),
- ('factory가 mongo에 스위치를 안 넘긴다', FCT, 'mongo=RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=on)', 'mongo=RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=True)', ['tests/infrastructure/test_factory.py::test_실구현에는_사이트와_프록시_예비_접속_스위치가_넘어가고_스위치는_인자가_없으면_env에서_읽는다']),
+ ('factory가 mongo에 스위치를 안 넘긴다', FCT, 'mongo=RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=on, limits=limits)', 'mongo=RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=True, limits=limits)', ['tests/infrastructure/test_factory.py::test_실구현에는_사이트와_프록시_예비_접속_스위치가_넘어가고_스위치는_인자가_없으면_env에서_읽는다']),
 ]
 # ── 12a-R3-5z ㉖ — 프록시 예비 접속 3: REST의 proxy_base_url(경로 접두어, 끝 / 뗌), 원 접속 3초(읽기는 그대로), ConnectError·ConnectTimeout만 대체, 4xx·5xx는 그대로 ──
 CASES += [
@@ -4314,7 +4314,7 @@ CASES += [
  ('rest 읽기 타임아웃도 프록시로 대체한다', RPB, '    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))\n', '    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout))\n', ['tests/infrastructure/test_rest_prober.py::test_rest_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다', 'tests/infrastructure/test_rest_prober.py::test_rest_원이_한_번_답한_뒤의_읽기_타임아웃은_대체하지_않고_접속_단계_실패는_대체한다']),
  ('rest 접속 타임아웃은 프록시로 대체 안 한다', RPB, '    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))\n', '    return isinstance(exc, httpx.ConnectError)\n', ['tests/infrastructure/test_rest_prober.py::test_rest_원이_접속_단계에서_실패하면_프록시_접두어로_부르고_고정해_다음엔_원을_다시_안_친다', 'tests/infrastructure/test_rest_prober.py::test_rest_원이_한_번_답한_뒤의_읽기_타임아웃은_대체하지_않고_접속_단계_실패는_대체한다']),
  ('rest 읽은 경로를 source에 안 남긴다', RPB, '            marked = source + self._route.mark(proxy)\n', '            marked = source\n', ['tests/infrastructure/test_rest_prober.py::test_rest_원이_되면_원으로_부르고_원_접속은_짧은_타임아웃이고_source에_경로가_남는다', 'tests/infrastructure/test_rest_prober.py::test_rest_원이_접속_단계에서_실패하면_프록시_접두어로_부르고_고정해_다음엔_원을_다시_안_친다']),
- ('rest 실패한 경로를 source에 안 남긴다', RPB, 'source=source + self._route.mark(self._route.on_proxy), clock=self._clock)', 'source=source, clock=self._clock)', ['tests/infrastructure/test_rest_prober.py::test_rest_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
+ ('rest 실패한 경로를 source에 안 남긴다', RPB, 'source=source + self._route.mark(self._route.on_proxy), clock=self._clock,', 'source=source, clock=self._clock,', ['tests/infrastructure/test_rest_prober.py::test_rest_둘_다_실패하면_두_오류를_다_든_실패이고_대상이_답한_실패는_대체하지_않는다']),
  ('rest 예비 주소의 형식을 안 본다', SS, '    @field_validator("base_url", "proxy_base_url")\n', '    @field_validator("base_url")\n', ['tests/config/test_schema_site.py::test_rest의_proxy_base_url은_선택이고_빈_값은_프록시_없음이며_경로_접두어를_품고_끝_슬래시를_뗀다']),
  ('rest 주소 형식 오류에 어느 칸인지 안 적는다', SS, 'raise ValueError(f"{info.field_name}은 http:// 또는 https://로 시작해야 한다 — {v}")', 'raise ValueError(f"주소는 http:// 또는 https://로 시작해야 한다 — {v}")', ['tests/config/test_schema_site.py::test_rest의_proxy_base_url은_선택이고_빈_값은_프록시_없음이며_경로_접두어를_품고_끝_슬래시를_뗀다']),
  ('factory가 rest에 사이트·스위치를 안 넘긴다', FCT, 'rest=RealRestProber(infra.rest, clock=clock, site=where, fallback=on)', 'rest=RealRestProber(infra.rest, clock=clock)', ['tests/infrastructure/test_factory.py::test_REST_실구현에도_사이트와_스위치가_넘어간다']),
@@ -4333,13 +4333,13 @@ CASES += [
  ('kafka 읽은 경로를 source에 안 남긴다', KI, '            update = {"source": result.source + self._route.mark(proxy)}\n', '            update = {"source": result.source}\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_원_부트스트랩에_TCP로_붙으면_원으로_읽고_시험은_어댑터마다_한_번이며_source에_경로가_남는다', 'tests/infrastructure/test_kafka_inspector.py::test_kafka_원_부트스트랩에_TCP로_못_붙으면_프록시로_읽고_고정해_다음엔_원을_다시_안_친다']),
  ('kafka group_offsets가 경로를 안 탄다', KI, '        return await self._go(lambda: self._group_offsets(group))\n', '        return await self._group_offsets(group)\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
  ('kafka list_topics가 경로를 안 탄다', KI, '        return await self._go(self._list_topics)\n', '        return await self._list_topics()\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
- ('kafka tail이 경로를 안 탄다', KI, '        return await self._go(lambda: self._tail(topic, limit=limit))\n', '        return await self._tail(topic, limit=limit)\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
+ ('kafka tail이 경로를 안 탄다', KI, '            return self._go(lambda: self._tail(topic, limit=limit))\n', '            return self._tail(topic, limit=limit)\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
  ('kafka message_at이 경로를 안 탄다', KI, '        return await self._go(lambda: self._message_at(topic, partition, offset))\n', '        return await self._message_at(topic, partition, offset)\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
  ('kafka count_type이 경로를 안 탄다', KI, '        return await self._go(lambda: self._count_type(topic, field=field, values=values, max_messages=max_messages, max_seconds=max_seconds,\n                                                       sample_ages=sample_ages, sample_messages=sample_messages, sample_seconds=sample_seconds))\n', '        return await self._count_type(topic, field=field, values=values, max_messages=max_messages, max_seconds=max_seconds,\n                                      sample_ages=sample_ages, sample_messages=sample_messages, sample_seconds=sample_seconds)\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
  ('kafka offsets가 경로를 안 탄다', KI, '        return await self._go(lambda: self._offsets(topic))\n', '        return await self._offsets(topic)\n', ['tests/infrastructure/test_kafka_inspector.py::test_kafka_포트의_읽기는_전부_지금_경로의_브로커로_간다']),
  ('kafka 예비 부트스트랩의 빈 문자열을 남긴다', SS, '        kept = [entry for entry in v if not (isinstance(entry, str) and not entry.strip())]\n', '        kept = list(v)\n', ['tests/config/test_schema_site.py::test_kafka의_proxy_bootstrap_server는_선택이고_빈_리스트는_프록시_없음이며_항목은_host_port다']),
  ('kafka 예비 부트스트랩의 형식을 안 본다', SS, '            if isinstance(entry, str) and ":" not in entry:\n                raise ValueError(f"proxy_bootstrap_server는', '            if False:\n                raise ValueError(f"proxy_bootstrap_server는', ['tests/config/test_schema_site.py::test_kafka의_proxy_bootstrap_server는_선택이고_빈_리스트는_프록시_없음이며_항목은_host_port다']),
- ('factory가 kafka에 사이트·스위치를 안 넘긴다', FCT, 'kafka=RealKafkaInspector(infra.kafka.consumer, clock=clock, site=where, fallback=on)', 'kafka=RealKafkaInspector(infra.kafka.consumer, clock=clock)', ['tests/infrastructure/test_factory.py::test_Kafka_실구현에도_사이트와_스위치가_넘어간다']),
+ ('factory가 kafka에 사이트·스위치를 안 넘긴다', FCT, 'kafka=RealKafkaInspector(infra.kafka.consumer, clock=clock, site=where, fallback=on, limits=limits)', 'kafka=RealKafkaInspector(infra.kafka.consumer, clock=clock, limits=limits)', ['tests/infrastructure/test_factory.py::test_Kafka_실구현에도_사이트와_스위치가_넘어간다']),
 ]
 # ── 12a-R3-5z ㉙ — 채움값 입력 탓 다시 묻기: Walk.fill(멈춘 클래스의 채움 사실), 최상위가 멈춘 홉 후보(그 클래스의 서비스)면 verify 문제 ──
 CASES += [
@@ -4578,7 +4578,7 @@ RB_SRP = ROOT / "src/config/schema_report.py"
 RB_DKI = ROOT / ".dockerignore"
 CASES += [
  ('범위를 벗어난 limit가 DB에 나간다', RB_MGR, 'problems = filter_problems(filter) + limit_problems(limit)', 'problems = filter_problems(filter)', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
- ('limit 0이 조용히 기본값이 된다', RB_MGR, 'self._default_limit if limit is None else limit', 'limit or self._default_limit', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
+ ('limit 0이 조용히 기본값이 된다', RB_MGR, '    if limit is not None:\n        return limit\n    return default if', '    if limit:\n        return limit\n    return default if', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
  ('True를 1건으로 받는다', RB_MGR, ' and not isinstance(limit, bool)', '', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
  ('limit 0을 받는다', RB_MGR, '1 <= limit <= MAX_FIND_LIMIT', '0 <= limit <= MAX_FIND_LIMIT', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
  ('limit에 상한이 없다', RB_MGR, '1 <= limit <= MAX_FIND_LIMIT', '1 <= limit', ['tests/infrastructure/test_mongo_reader.py::test_범위를_벗어난_limit는_DB에_안_나가고_실패다']),
@@ -4633,13 +4633,13 @@ _TL_REAL = _TL + "test_재료와_쓰는_쪽은_적어_둔_예외_말고는_서�
 _TL_SHAPES = _TL + "test_검사기가_어떤_꼴의_import도_잡는다"
 _OPEN = "tools = open_site(site, knowledge_root=_knowledge_root(args), graph_dir=_graph_dir(args, env, gbm), clock=clock, seeds=seeds)\n        code, services, flow_graph = tools.code, tools.services, tools.flow_graph\n"
 CASES += [
- ("연 코드를 읽기에 안 넘긴다", TK, "seeds=seeds, code=code), code=code,", "seeds=seeds), code=code,", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
- ("가짜 데이터를 어댑터에 안 넘긴다", TK, "clock=clock, seeds=seeds, code=code)", "clock=clock, seeds={}, code=code)", [_TA + "test_가짜_데이터는_어댑터까지_간다"]),
+ ("연 코드를 읽기에 안 넘긴다", TK, "seeds=seeds, code=code, limits=limits), code=code,", "seeds=seeds, limits=limits), code=code,", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
+ ("가짜 데이터를 어댑터에 안 넘긴다", TK, "clock=clock, seeds=seeds, code=code, limits=limits)", "clock=clock, seeds={}, code=code, limits=limits)", [_TA + "test_가짜_데이터는_어댑터까지_간다"]),
  ("번들 자리를 코드 조립에 안 넘긴다", TK, "clock=clock, graph_dir=graph_dir)", "clock=clock)", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
  ("열린 사이트의 서비스 이름을 버린다", TK, "services=services, flow_graph", "services=(), flow_graph", [_TA + "test_코드와_어댑터를_한_번에_연다"]),
  ("열린 사이트의 흐름 그래프를 버린다", TK, "flow_graph=flow_graph, graph_note", "flow_graph=None, graph_note", ["tests/test_board_walk.py"]),
- ("가짜 코드를 걷기에 준다", TK, """return SiteTools(site=site, adapters=build_adapters(site, clock=clock, seeds=seeds, code=code), code=code,""",
-  """a = build_adapters(site, clock=clock, seeds=seeds, code=code)
+ ("가짜 코드를 걷기에 준다", TK, """return SiteTools(site=site, adapters=build_adapters(site, clock=clock, seeds=seeds, code=code, limits=limits), code=code,""",
+  """a = build_adapters(site, clock=clock, seeds=seeds, code=code, limits=limits)
     return SiteTools(site=site, adapters=a, code=a.code,""", [_TA + "test_코드를_못_읽는_사이트도_열린다"]),
  ("닫아도 어댑터가 열려 있다", TK, "        await self.adapters.close()", "        pass", [_TA + "test_닫으면_어댑터를_닫는다"]),
  ("case walk가 어댑터를 따로 닫는다", MN, "tools.graph_note\n        finally:\n            await tools.close()", "tools.graph_note\n        finally:\n            await tools.adapters.close()",
@@ -4667,7 +4667,97 @@ CASES += [
  ("새 폴더가 어느 쪽인지 안 정한다", _TL_FILE, 'USERS = ("application", "patrol", "report", "schedule", "presentation")', 'USERS = ("application", "patrol", "report", "presentation")', [_TL + "test_src의_폴더는_전부_어느_한쪽이다"]),
 ]
 
-assert len(CASES) >= 1970, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 1-2 — 도구로 읽을 때의 상한과 오류 코드 ──
+_LM, _EC, _EV = "tests/infrastructure/test_tool_limits.py::", "tests/infrastructure/test_error_code.py::", "tests/domain/test_envelope.py::"
+_LIM_T, _LIM_F = "tests/config/test_schema_tools.py::", "tests/infrastructure/test_factory.py::"
+L_RD, L_MG, L_KF, L_RS = (ROOT / f"src/infrastructure/{n}.py" for n in ("redis_reader", "mongo_reader", "kafka_inspector", "rest_prober"))
+L_ST, L_EC, L_EV, L_TL = ROOT / "src/infrastructure/stubs.py", ROOT / "src/infrastructure/error_code.py", ROOT / "src/domain/envelope.py", ROOT / "src/config/schema_tools.py"
+_EC_ALL = _EC + "test_예외_이름과_부모_이름으로_코드가_정해진다"
+_RD_CAP, _RD_USE = _LM + "test_redis_상한보다_1바이트_큰_값은_GET이_안_나가고_거절되고_딱_상한은_통과한다", _LM + "test_redis_문자열이_아닌_값은_MEMORY_USAGE로_재고_넘으면_안_읽는다"
+_RD_PLAIN, _RD_ROUND = _LM + "test_redis_상한을_안_주면_크기를_안_묻고_scan도_전과_같다", _LM + "test_redis_scan은_횟수_상한에서_멈추고_받은_것까지_주며_다_못_봤다고_말한다"
+_RD_200 = _LM + "test_redis_scan은_상한이_있어도_200개에서_끊고_겹쳐_온_키는_한_번만_센다"
+_MG_MS, _MG_ROWS = _LM + "test_mongo_상한을_주면_시간_제한을_보내고_안_주면_안_보낸다", _LM + "test_mongo_줄_수_상한을_넘게_달라면_DB에_안_나가고_거절되고_안_적으면_작은_쪽이다"
+_KF_BYTES, _KF_N = _LM + "test_kafka_tail은_받은_바이트가_상한을_넘으면_하나도_안_주고_거절한다", _LM + "test_kafka_tail은_건수_상한을_넘게_달라면_안_나가고_거절한다"
+_KF_SEC, _KF_PLAIN = _LM + "test_kafka_tail은_시간_상한을_넘으면_시간_초과이고_컨슈머를_닫는다", _LM + "test_kafka_상한을_안_주면_전과_같다"
+_ST_CAP, _LM_CODE = _LM + "test_가짜도_크기와_건수_상한을_같은_말로_거절한다", _LM + "test_어댑터의_예외가_코드로_남는다"
+_SNAP_T = _LIM_F + "test_재생_스냅샷이면_스냅샷_밖_읽기는_없음이_아니라_실패이고_관측_시각은_뜬_시각이다"
+CASES += [
+ ("딱 상한인 값도 거절한다", L_RD, "size <= limits.redis_value_bytes", "size < limits.redis_value_bytes", [_RD_CAP]),
+ ("값을 받고 나서 크기를 잰다", L_RD, "            if self._limits is not None and kind in _READABLE:\n", "            if self._limits is not None and kind in _READABLE:\n                await self._read_by_type(client, key, kind)\n", [_RD_CAP]),
+ ("큰 값을 거절하지 않는다", L_RD, "                if over:\n                    return _TooBig(over)\n", "", [_RD_CAP]),
+ ("문자열도 MEMORY USAGE로 잰다", L_RD, 'client.strlen(key) if kind == "string" else client.memory_usage(key)', "client.memory_usage(key)", [_RD_CAP]),
+ ("해시도 STRLEN으로 잰다", L_RD, 'client.strlen(key) if kind == "string" else client.memory_usage(key)', "client.strlen(key)", [_RD_USE]),
+ ("재는 사이 사라진 키에서 던진다", L_RD, "value_over(size or 0,", "value_over(size,", [_RD_USE]),
+ ("안 읽는 타입의 크기를 잰다", L_RD, "self._limits is not None and kind in _READABLE", "self._limits is not None", [_RD_USE]),
+ ("상한이 없어도 크기를 묻는다", L_RD, "self._limits is not None and kind in _READABLE", "kind in _READABLE", [_RD_PLAIN]),
+ ("큰 값의 거절에 다른 코드를 단다", L_RD, 'clock=self._clock, error_code="rejected_limit")', 'clock=self._clock, error_code="failed")', [_RD_CAP]),
+ ("상한이 있어도 SCAN을 끝까지 돈다", L_RD, "            if self._limits is not None:\n                return await self._scan_capped", "            if False:\n                return await self._scan_capped", [_RD_ROUND]),
+ ("SCAN을 상한보다 한 번 더 돈다", L_RD, "range(1, limits.redis_scan_rounds + 1)", "range(1, limits.redis_scan_rounds + 2)", [_RD_ROUND]),
+ ("횟수 상한에서 멈추고 다 봤다고 한다", L_RD, 'stopped = f"SCAN {limits.redis_scan_rounds}번 상한에서 멈춤 — 다 못 훑었다"', "pass", [_RD_ROUND]),
+ ("딱 그 횟수에 끝난 SCAN을 덜 봤다고 한다", L_RD, "            if stopped or not cursor:\n                break\n", "            if stopped:\n                break\n            if not cursor:\n                cursor = 0\n                continue\n", [_RD_ROUND]),
+ ("SCAN 한 번에 100자리만 훑는다", L_RD, "SCAN_COUNT = 1000", "SCAN_COUNT = 100", [_RD_ROUND]),
+ ("SCAN의 초 상한을 안 본다", L_RD, "elif cursor and _mono() - started >= limits.redis_scan_seconds:", "elif False:", [_LM + "test_redis_scan은_초_상한에서도_멈춘다"]),
+ ("SCAN이 준 겹친 키를 두 번 센다", L_RD, "            keys.update(dict.fromkeys(batch))", "            keys.update({f\"{k}\" if k not in keys else f\"{k} \": None for k in batch})", [_RD_200]),
+ ("200개를 채우고 남은 커서를 끝으로 본다", L_RD, "if len(keys) > self._max_rows or (cursor and len(keys) == self._max_rows):", "if len(keys) > self._max_rows:", [_RD_200]),
+ ("딱 200개로 끝난 SCAN을 잘렸다고 한다", L_RD, "if len(keys) > self._max_rows or (cursor and len(keys) == self._max_rows):", "if len(keys) >= self._max_rows:", [_RD_200]),
+ ("SCAN이 200개를 넘겨 준다", L_RD, "sorted(list(keys)[:self._max_rows])", "sorted(keys)", [_RD_200]),
+ ("없는 경로에 코드가 없다", L_RD, 'ProbeResult.failed(picked, source=source, clock=self._clock, error_code="bad_request")', "ProbeResult.failed(picked, source=source, clock=self._clock)", [_LM + "test_없는_경로는_틀린_요청이고_성공에는_코드가_없다"]),
+ ("redis 예외에 코드가 없다", L_RD, "                                  error_code=error_code(exc))", "                                  )", [_LM_CODE]),
+ ("mongo find에 시간 제한을 안 보낸다", L_MG, "                cursor = cursor.max_time_ms(self._max_ms)", "                pass", [_MG_MS]),
+ ("mongo count에 시간 제한을 안 보낸다", L_MG, "count_documents(filter, **capped)", "count_documents(filter)", [_MG_MS]),
+ ("상한이 없어도 시간 제한을 보낸다", L_MG, "self._max_ms = None if limits is None else max(1, int(limits.mongo_seconds * 1000))", "self._max_ms = 10000 if limits is None else max(1, int(limits.mongo_seconds * 1000))", [_MG_MS]),
+ ("시간 제한을 초로 보낸다", L_MG, "int(limits.mongo_seconds * 1000)", "int(limits.mongo_seconds)", [_MG_MS]),
+ ("짧은 초가 0밀리초(무제한)가 된다", L_MG, "max(1, int(limits.mongo_seconds * 1000))", "int(limits.mongo_seconds * 1000)", [_LM + "test_mongo_아주_짧은_초도_0밀리초가_되지_않는다"]),
+ ("mongo 줄 수 상한을 안 본다", L_MG, "if limits is None or limit <= limits.mongo_rows:", "if True:", [_MG_ROWS]),
+ ("딱 상한인 줄 수도 거절한다", L_MG, "limit <= limits.mongo_rows", "limit < limits.mongo_rows", [_MG_ROWS]),
+ ("limit를 안 주면 상한보다 많이 읽는다", L_MG, "min(default, limits.mongo_rows)", "default", [_MG_ROWS]),
+ ("limit를 안 주면 상한까지 읽는다", L_MG, "min(default, limits.mongo_rows)", "limits.mongo_rows", [_MG_ROWS]),
+ ("mongo의 틀린 요청에 코드가 없다", L_MG, 'ProbeResult.failed("; ".join(problems), source=source, clock=self._clock, error_code="bad_request")', 'ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)', [_MG_ROWS]),
+ ("mongo 예외에 코드가 없다", L_MG, "                                  error_code=error_code(exc))", "                                  )", [_LM_CODE]),
+ ("kafka에 fetch_max_bytes를 안 준다", L_KF, 'auto_offset_reset="earliest", **capped)', 'auto_offset_reset="earliest")', [_KF_BYTES]),
+ ("상한이 없어도 fetch_max_bytes를 준다", L_KF, 'capped = {} if self._limits is None else {"fetch_max_bytes": self._limits.kafka_bytes}', 'capped = {"fetch_max_bytes": 5_000_000 if self._limits is None else self._limits.kafka_bytes}', [_KF_PLAIN]),
+ ("받은 바이트가 넘으면 받은 데까지 준다", L_KF, '                    return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")', "                    break", [_KF_BYTES]),
+ ("딱 상한인 바이트도 거절한다", L_KF, "received <= limits.kafka_bytes", "received < limits.kafka_bytes", [_KF_BYTES]),
+ ("바이트를 다 받고 나서 본다", L_KF, "                if over:\n", "                if over and len(records) >= wanted:\n", [_LM + "test_kafka_tail은_넘는_순간_그만_받는다"]),
+ ("메시지 키를 바이트에 안 센다", L_KF, 'len(record.key or b"") + len(record.value or b"")', 'len(record.value or b"")', [_LM + "test_kafka_키도_받은_바이트다"]),
+ ("kafka 건수 상한을 안 본다", L_KF, "not isinstance(limit, (int, float)) or limit <= limits.kafka_messages", "True", [_KF_N]),
+ ("딱 상한인 건수도 거절한다", L_KF, "limit <= limits.kafka_messages", "limit < limits.kafka_messages", [_KF_N]),
+ ("숫자가 아닌 limit에 던진다", L_KF, "not isinstance(limit, (int, float)) or limit <= limits.kafka_messages", "limit <= limits.kafka_messages", [_KF_N]),
+ ("kafka의 시간 상한을 안 건다", L_KF, "return await asyncio.wait_for(read(), seconds)", "return await read()", [_KF_SEC]),
+ ("관리 클라이언트를 try 밖에서 시작한다", L_KF, "        try:\n            await self._started(admin)          # `try` 안에서 — 붙는 중에 도구의 시간 상한이 끊을 수 있다\n", "        await self._started(admin)\n        try:\n", [_LM + "test_kafka_시간_초과로_끊겨도_관리_클라이언트를_닫는다"]),
+ ("kafka 예외에 코드가 없다", L_KF, "source=source, clock=self._clock, error_code=error_code(exc))\n\n    async def _started", "source=source, clock=self._clock)\n\n    async def _started", [_LM_CODE]),
+ ("rest 예외에 코드가 없다", L_RS, "                                      error_code=error_code(exc))", "                                      )", [_LM + "test_rest의_실패도_코드가_있다"]),
+ ("HTTP 5xx를 대상의 거절로 본다", L_RS, '"site_refused" if status < 500 else "failed"', '"site_refused"', [_LM + "test_rest의_실패도_코드가_있다"]),
+ ("가짜 redis가 크기 상한을 안 본다", L_ST, 'over = value_over(_size(found), self._limits) if self._limits is not None else ""', 'over = ""', [_ST_CAP]),
+ ("가짜 mongo가 줄 수 상한을 안 본다", L_ST, "        if self._limits is not None:\n            limit = rows_wanted", "        if False:\n            limit = rows_wanted", [_ST_CAP]),
+ ("가짜 kafka가 건수 상한을 안 본다", L_ST, "over = messages_over(limit, self._limits)", 'over = ""', [_ST_CAP]),
+ ("가짜 kafka가 바이트 상한을 안 본다", L_ST, 'over = "" if self._limits is None else bytes_over(', 'over = "" if True else bytes_over(', [_ST_CAP]),
+ ("스냅샷 밖 키에 코드가 없다", L_ST, '안 떴다", source=source, clock=self._clock, error_code="not_recorded")', '안 떴다", source=source, clock=self._clock)', [_SNAP_T]),
+ ("스냅샷에 없는 TTL에 다른 코드를 단다", L_ST, 'TTL이 없다 — 값만 떴다", source=source, clock=self._clock, error_code="not_recorded")', 'TTL이 없다 — 값만 떴다", source=source, clock=self._clock, error_code="failed")', [_SNAP_T]),
+ ("부모 이름을 안 본다", L_EC, "for cls in type(exc).__mro__ if", "for cls in type(exc).__mro__[:1] if", [_EC_ALL]),
+ ("접속의 시간 초과를 느린 것으로 본다", L_EC, 'return "site_unreachable" if code == "site_timeout" and "connecting to" in str(exc) else code', "return code", [_EC_ALL]),
+ ("인증 실패를 못 붙은 것으로 본다", L_EC, '"site_refused": ("AuthenticationError", "AuthorizationError", ', '"site_refused": (', [_EC_ALL]),
+ ("서버가 시간 초과로 끊은 것을 거절로 본다", L_EC, '"NetworkTimeout", "ExecutionTimeout", ', '"NetworkTimeout", ', [_EC_ALL]),
+ ("우리 연결 풀이 찬 것을 대상 탓으로 본다", L_EC, '"failed": ("WaitQueueTimeoutError", "MaxConnectionsError", "PoolTimeout"),', '"failed": (),', [_EC_ALL]),
+ ("못 푼 바이트를 틀린 요청으로 본다", L_EC, '"decode_failed": ("UnicodeDecodeError", ', '"decode_failed": (', [_EC_ALL]),
+ ("둘 다 실패하면 원의 코드를 준다", L_EC, "return error_code(exc.proxy)", "return error_code(exc.origin)", [_EC + "test_둘_다_실패하면_마지막에_부른_프록시의_코드다"]),
+ ("둘 다 실패하면 모른다고 한다", L_EC, "    if isinstance(exc, ProxyAlsoFailed):\n        return error_code(exc.proxy) ", "    if False:\n        return error_code(exc.proxy) ", [_EC + "test_둘_다_실패하면_마지막에_부른_프록시의_코드다"]),
+ ("성공에 코드가 실린다", L_EV, '        if self.status == "ok" and self.error_code:', "        if False:", [_EV + "test_실패는_코드를_실을_수_있고_성공은_못_싣는다"]),
+ ("코드가 아무 글자나 된다", L_EV, "    error_code: ErrorCode | None = None\n\n", "    error_code: str | None = None\n\n", [_EV + "test_실패는_코드를_실을_수_있고_성공은_못_싣는다"]),
+ ("상한에 0을 적을 수 있다", L_TL, "mongo_seconds: float = Field(default=10, gt=0)", "mongo_seconds: float = Field(default=10, ge=0)", [_LIM_T + "test_0이나_음수는_기동에서_거부된다"]),
+ ("도구 상한의 기본값이 바뀐다", L_TL, "redis_scan_rounds: int = Field(default=100", "redis_scan_rounds: int = Field(default=1000", [_LIM_T + "test_app_설정에_안_적으면_기본값이고_적은_칸만_바뀐다"]),
+ ("상한이 redis에 안 간다", FCT, "RealRedisReader(infra.redis, clock=clock, site=where, fallback=on, limits=limits)", "RealRedisReader(infra.redis, clock=clock, site=where, fallback=on)", [_LIM_F + "test_도구_상한은_읽는_셋에_가고_안_주면_없다"]),
+ ("상한이 mongo에 안 간다", FCT, "RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=on, limits=limits)", "RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=on)", [_LIM_F + "test_도구_상한은_읽는_셋에_가고_안_주면_없다"]),
+ ("상한이 kafka에 안 간다", FCT, "site=where, fallback=on, limits=limits) if infra.kafka", "site=where, fallback=on) if infra.kafka", [_LIM_F + "test_도구_상한은_읽는_셋에_가고_안_주면_없다"]),
+ ("상한이 가짜 mongo에 안 간다", FCT, 'seeds.get("mongo"), clock=clock, snapshot=snapshot, limits=limits)', 'seeds.get("mongo"), clock=clock, snapshot=snapshot)', [_LIM_F + "test_도구_상한은_읽는_셋에_가고_안_주면_없다"]),
+ ("연 사이트에 상한이 안 간다", TK, "code=code, limits=limits), code=code,", "code=code), code=code,", ["tests/toolkit/test_assemble.py::test_상한은_준_것이_어댑터까지_가고_안_주면_없다"]),
+ ("리포트가 상한을 준다", ROOT / "src/report/collect.py", "build_adapters(config, clock=clock, seeds=seeds)", "build_adapters(config, clock=clock, seeds=seeds, limits=None)", ["tests/toolkit/test_assemble.py::test_상한은_도구_쪽만_준다"]),
+ ("읽기 시작한 칸이 허용 목록에 남는다", L_MG, "limits.mongo_seconds", "limits.call_seconds", ["tests/config/test_dead_settings.py::test_허용_목록의_칸은_아직_안_읽힌다"]),
+ ("실수로 적은 건수가 상한을 비켜 간다", L_KF, "not isinstance(limit, (int, float))", "not isinstance(limit, int)", [_KF_N]),
+ ("안 먹는 mongo 줄 수를 받아들인다", L_TL, "Field(default=200, ge=1, le=MAX_FIND_LIMIT)", "Field(default=200, ge=1)", [_LIM_T + "test_mongo_줄_수는_읽기_자체의_최대치를_못_넘는다"]),
+]
+
+assert len(CASES) >= 2043, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

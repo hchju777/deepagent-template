@@ -12,6 +12,7 @@ config에 남는 설정이면 "실전환 전에 지워라"를 체크리스트에
 from typing import Any
 
 from src.config.schema_site import SiteConfig
+from src.config.schema_tools import ToolLimits
 from src.domain.base import Clock
 
 
@@ -43,9 +44,10 @@ class Adapters:
 
 
 def build_adapters(site: SiteConfig, *, clock: Clock,
-                   seeds: dict[str, Any] | None = None, code=None, fallback: bool | None = None) -> Adapters:
+                   seeds: dict[str, Any] | None = None, code=None, fallback: bool | None = None,
+                   limits: ToolLimits | None = None) -> Adapters:
     """`fallback`은 프록시 예비 접속 스위치(R3-5z ㉕) — None이면 env(`AGENT_PROXY_FALLBACK`)를 **여기서** 한 번 읽는다. 어댑터가 env를 몰래 읽으면 무엇이 그
-    동작을 정하는지 config와 인자만 봐서는 안 보인다."""
+    동작을 정하는지 config와 인자만 봐서는 안 보인다. `limits`는 도구로 읽을 때의 상한(1-2) — None이면 redis·mongo·kafka가 상한 없이 읽는다."""
     infra = site.infra
     if seeds is not None:
         from src.infrastructure.stubs import (StubDeployedCode, StubKafkaInspector, StubMongoReader,
@@ -56,10 +58,10 @@ def build_adapters(site: SiteConfig, *, clock: Clock,
         # 재생(R3-5v ①) — 시드에 `snapshot` 절이 있으면 스텁이 스냅샷 밖 읽기를 실패로, 관측 시각을 뜬 시각으로 답한다.
         snapshot = snapshot_of(seeds)
         return Adapters(
-            redis=StubRedisReader(seeds.get("redis"), clock=clock, snapshot=snapshot) if infra.redis else None,
-            mongo=StubMongoReader(seeds.get("mongo"), clock=clock, snapshot=snapshot) if infra.mongodb else None,
+            redis=StubRedisReader(seeds.get("redis"), clock=clock, snapshot=snapshot, limits=limits) if infra.redis else None,
+            mongo=StubMongoReader(seeds.get("mongo"), clock=clock, snapshot=snapshot, limits=limits) if infra.mongodb else None,
             kafka=StubKafkaInspector(seeds.get("kafka"), seeds.get("lags"),
-                                     clock=clock, snapshot=snapshot) if infra.kafka else None,
+                                     clock=clock, snapshot=snapshot, limits=limits) if infra.kafka else None,
             rest=StubRestProber(infra.rest, seeds.get("rest"),
                                 clock=clock, snapshot=snapshot) if infra.rest else None,
             code=code)
@@ -73,8 +75,8 @@ def build_adapters(site: SiteConfig, *, clock: Clock,
     # (사이트, 자원)이 프록시 고정의 열쇠다 — 어댑터는 하위 config만 받아 사이트를 모른다.
     where, on = str(site.site), (fallback_on() if fallback is None else fallback)
     return Adapters(
-        redis=RealRedisReader(infra.redis, clock=clock, site=where, fallback=on) if infra.redis else None,
-        mongo=RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=on) if infra.mongodb else None,
-        kafka=RealKafkaInspector(infra.kafka.consumer, clock=clock, site=where, fallback=on) if infra.kafka else None,
+        redis=RealRedisReader(infra.redis, clock=clock, site=where, fallback=on, limits=limits) if infra.redis else None,
+        mongo=RealMongoReader(infra.mongodb, clock=clock, site=where, fallback=on, limits=limits) if infra.mongodb else None,
+        kafka=RealKafkaInspector(infra.kafka.consumer, clock=clock, site=where, fallback=on, limits=limits) if infra.kafka else None,
         rest=RealRestProber(infra.rest, clock=clock, site=where, fallback=on) if infra.rest else None,
         code=code)

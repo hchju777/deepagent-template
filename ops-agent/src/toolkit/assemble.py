@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from src.config.schema_site import SiteConfig
+from src.config.schema_tools import ToolLimits
 from src.domain.base import Clock
 from src.infrastructure.factory import Adapters, build_adapters
 
@@ -33,11 +34,12 @@ class SiteTools:
 
 
 def open_site(site: SiteConfig, *, knowledge_root: Path, graph_dir: Path, clock: Clock,
-              seeds: dict[str, Any] | None = None) -> SiteTools:
-    """`seeds`를 주면 어댑터가 가짜다. 코드는 가짜 데이터가 있어도 진짜 체크아웃에서 읽는다."""
+              seeds: dict[str, Any] | None = None, limits: ToolLimits | None = None) -> SiteTools:
+    """`seeds`를 주면 어댑터가 가짜다. 코드는 가짜 데이터가 있어도 진짜 체크아웃에서 읽는다. `limits`는 도구 서버만 준다 — `case walk`·`case investigate`는 전처럼
+    상한 없이 읽는다."""
     code, services, flow_graph, graph_note = code_if_ready(
         site, site.site.gbm, site.site.fct, knowledge_root=knowledge_root, clock=clock, graph_dir=graph_dir)
-    return SiteTools(site=site, adapters=build_adapters(site, clock=clock, seeds=seeds, code=code), code=code,
+    return SiteTools(site=site, adapters=build_adapters(site, clock=clock, seeds=seeds, code=code, limits=limits), code=code,
                      services=services, flow_graph=flow_graph, graph_note=graph_note)
 
 

@@ -2908,3 +2908,25 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - 테스트 먼저(RED → GREEN). 스윕 +27(1970), 옮긴 코드를 가리키던 9개는 새 파일로, 두 명령의 조립 줄을 끼고 있던 2개는 새 줄로 — 전체 1970개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
 - 사내에서 난 실패(12-30): "같은 인자로 연다" 시험이 `open_site(` 줄을 글자로 견줬는데 사내 포매터가 호출을 여러 줄로 나눠 깨졌다. 구문(`ast`)으로 견준다. black(88자·120자)을 돌린 사본에서
   전체 테스트를 돌려 같은 까닭으로 깨지는 것이 더 없음을 봤다(실패는 원래 실패하는 2개뿐).
+
+#### 1-2 (12-31) ✅ — 도구로 읽을 때의 상한과 오류 코드 (사람 요청 12-31)
+
+- 드문 패턴의 redis SCAN은 키 전체를 훑고, mongo는 시간 제한이 없고, 실패가 문장뿐이었다. 요청·코드 확인은 [review-12a-4.md](review-12a-4.md).
+- `src/config/schema_tools.py`의 `ToolLimits`, app 설정의 `tools` 칸. 0·음수는 기동에서 거부한다(Mongo에서 0은 무제한). `mongo_rows`는 `find` 자체의 최대치(200,000)를 못 넘는다.
+- `open_site`·`build_adapters`에 `limits=None`. 주는 곳은 아직 없다(도구 서버가 줄 것이다). `call_seconds`·`result_bytes`·`per_site`·`kafka_per_site`·`code_parallel`은 서버가 읽을 칸이라 지금은
+  아무도 안 읽는다 — `test_dead_settings`에 까닭과 함께 적었고, 읽기 시작하면 그 목록에서 지우라고 시험이 말한다.
+- redis `get`: `TYPE` → `STRLEN`(문자열)이나 `MEMORY USAGE`(그 밖) → 넘으면 값을 안 받고 거절. `scan`: `count=1000`, 횟수나 초에서 멈추면 받은 키와 `complete=False`, 까닭. 200개 끊음은 전과 같다.
+- mongo: `max_time_ms`·`maxTimeMS`(1 아래로 안 내린다). kafka `tail`: `fetch_max_bytes`, 받은 바이트(키 + 값)가 넘으면 하나도 안 준다. `kafka_seconds`는 접속부터 닫기까지 전체다 — 끊길 때 관리
+  클라이언트도 닫히게 `_partitions_of`의 시작을 `try` 안으로 옮겼다.
+- 요청에 없어 정한 것: `mongo_rows`·`kafka_messages`보다 많이 달라고 하면 줄여 주지 않고 `rejected_limit`(대상에 안 나간다). `limit`를 안 준 `find`는 50과 `mongo_rows` 중 작은 쪽.
+- `src/infrastructure/error_code.py`: 이름 표 하나. 가까운 이름이 이긴다 — redis의 `AuthenticationError`는 `ConnectionError`의 하위라 따로 적었다. 우리 연결 풀이 찬 것은 `failed`(대상 탓이 아니다).
+  원·프록시가 둘 다 실패하면 프록시 쪽 코드다. HTTP 4xx는 `site_refused`, 5xx는 `failed`.
+- 가짜도 크기·건수·바이트 상한을 진짜와 같은 함수로 본다. "스냅샷 …"으로 시작하는 실패는 전부 `not_recorded`(TTL 없음, 형식이 틀린 것 포함).
+- 코드가 없는(None) 실패로 남긴 것: 코드 읽기(`deployed_code`·`git_reader`), 재계산, 실행기 자신의 거절(`run_action`). 대상을 읽는 실패가 아니다.
+- 실제 소비자 확인:
+  - 임시로 띄운 진짜 redis-server: 1,000,000바이트는 `STRLEN` 1번·`GET` 1번, 1,000,001바이트는 `STRLEN` 1번·`GET` 0번. 키 40만 개에서 드문 패턴은 상한이 없으면 SCAN 3,985번, 있으면 100번
+    (3번 상한이면 3번)에 `complete=False`. 접속 거부·이름 해석 실패·인증 실패·권한 없음·무응답의 코드도 봤다.
+  - 진짜 pymongo + 로컬 소켓의 흉내 서버: 상한이 있으면 `find`·`count` 명령에 `maxTimeMS: 10000`이 실리고, 없으면 그 칸이 없다. 서버의 시간 초과 답(코드 50)은 `site_timeout`.
+  - 진짜 aiokafka: 인자를 받는 것, 접속 거부, 답 없는 소켓(2초 상한이면 2.0초에 `site_timeout`)까지. **진짜 브로커에서 메시지를 받는 것은 못 봤다** — 바이트 상한은 가짜 컨슈머로만 봤다.
+- `limits`를 안 주는 쪽은 1-1의 기준선과 같다: `report aggregate`는 바이트까지, `report render`·걷기 35번·조사 3번은 시각만 빼고.
+- 테스트 먼저(RED → GREEN). 스윕 +73(2043), 옛 줄을 가리키던 14개는 새 줄로 — 새 71개는 RED, 전체 2043개는 도는 중.

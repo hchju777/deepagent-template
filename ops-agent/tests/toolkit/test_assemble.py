@@ -7,6 +7,7 @@ import inspect
 from datetime import datetime
 
 from src.config.loader import load_site_config
+from src.config.schema_tools import ToolLimits
 from src.infrastructure.stubs import StubDeployedCode
 from src.toolkit.assemble import code_if_ready, open_site
 
@@ -51,6 +52,13 @@ def test_코드를_못_읽는_사이트도_열린다(tmp_path):
     assert isinstance(tools.adapters.code, StubDeployedCode)
 
 
+async def test_상한은_준_것이_어댑터까지_가고_안_주면_없다(tmp_path):
+    site, at = _site(tmp_path), dict(knowledge_root=tmp_path / "knowledge", graph_dir=tmp_path / "x", clock=clock, seeds={"redis": {"k": "v" * 11}})
+    capped = open_site(site, **at, limits=ToolLimits(redis_value_bytes=10))
+    assert (await capped.adapters.redis.get("k")).error_code == "rejected_limit"
+    assert (await open_site(site, **at).adapters.redis.get("k")).status == "ok"
+
+
 async def test_닫으면_어댑터를_닫는다(tmp_path):
     tools = open_site(_site(tmp_path), knowledge_root=tmp_path / "knowledge", graph_dir=tmp_path / "x", clock=clock, seeds={})
     closed = []
@@ -73,3 +81,13 @@ def test_case_walk와_case_investigate는_스스로_조립하지_않고_같은_�
         assert not {"build_adapters", "code_if_ready", "build_code", "tools.adapters.close"} & {name for name, _ in calls}, command.__name__
         opened.append([call for name, call in calls if name == "open_site"])
     assert opened[0] == opened[1] and len(opened[0]) == 1
+
+
+def test_상한은_도구_쪽만_준다():
+    """순찰·조사·리포트가 상한을 주면 리포트의 표본 12만 건이 거절되고, 걷기가 읽던 큰 키를 못 읽는다."""
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[2] / "src"
+    giving = {path.relative_to(src).parts[0] for path in src.rglob("*.py") for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("open_site", "build_adapters")
+              and "limits" in {k.arg for k in node.keywords}}
+    assert giving == {"toolkit"}

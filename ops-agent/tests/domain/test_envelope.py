@@ -65,6 +65,16 @@ def test_실패_헬퍼는_던지지_않고_돌려준다(clock):
     assert result.envelope.observed_at == T0        # 실패에도 "언제 실패했나"가 남는다
 
 
+def test_실패는_코드를_실을_수_있고_성공은_못_싣는다(clock):
+    """문장만으로는 "못 붙음"과 "시간 초과"를 코드로 못 가른다. 코드는 정해진 말 중 하나다."""
+    assert ProbeResult.failed("x", source="s", clock=clock).error_code is None
+    assert ProbeResult.failed("x", source="s", clock=clock, error_code="site_timeout").error_code == "site_timeout"
+    with pytest.raises(ValidationError):
+        ProbeResult.failed("x", source="s", clock=clock, error_code="타임아웃")
+    with pytest.raises(ValidationError):
+        ProbeResult(status="ok", source="s", error_code="failed", envelope=Envelope(observed_at=T0))
+
+
 # ── 호출자가 try/except 없이 분기할 수 있는가 ──────────────────────────
 
 async def _read_oee(adapter, *, clock) -> str:

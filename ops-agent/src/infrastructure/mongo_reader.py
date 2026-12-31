@@ -30,9 +30,11 @@ from datetime import datetime
 from typing import Any
 
 from src.config.schema_site import MongoConfig
+from src.config.schema_tools import ToolLimits
 from src.domain.base import Clock
 from src.domain.envelope import ProbeResult
 from src.domain.ports import MAX_FIND_LIMIT, MongoReaderPort
+from src.infrastructure.error_code import error_code
 from src.infrastructure.fallback import ORIGIN_CONNECT_S, Route
 
 DEFAULT_LIMIT = 50
@@ -65,6 +67,20 @@ def limit_problems(limit: Any) -> list[str]:
     if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= MAX_FIND_LIMIT):
         return []
     return [f"limit는 1~{MAX_FIND_LIMIT}의 정수여야 한다 — {limit!r}"]
+
+
+def rows_wanted(limit: Any, default: int, limits: ToolLimits | None) -> Any:
+    """안 줬으면 기본값 — 도구 상한이 더 작으면 그것. 준 값은 그대로 둔다(틀렸는지, 넘는지는 따로 본다)."""
+    if limit is not None:
+        return limit
+    return default if limits is None else min(default, limits.mongo_rows)
+
+
+def rows_over(limit: int, limits: ToolLimits | None) -> str:
+    """도구 상한보다 많이 달라고 했으면 거절하는 글, 아니면 빈 문자열. 조용히 줄여 주면 부른 쪽은 다 받은 줄 안다."""
+    if limits is None or limit <= limits.mongo_rows:
+        return ""
+    return f"limit={limit}은 상한 {limits.mongo_rows}건(mongo_rows)을 넘는다 — 안 읽었다"
 
 
 def to_jsonable(value: Any) -> Any:
@@ -107,7 +123,7 @@ def _async_client(url: str, **kwargs) -> Any:
 class RealMongoReader(MongoReaderPort):
     def __init__(self, cfg: MongoConfig, *, clock: Clock, default_limit: int = DEFAULT_LIMIT,
                  database_factory: Any = None, site: str = "", fallback: bool = True, pinned: set | None = None,
-                 client_factory: Any = None):
+                 client_factory: Any = None, limits: ToolLimits | None = None):
         """`database_factory`는 테스트가 실서버 없이 질의 로직(잘림 판정 등)을
         검증하기 위한 이음매다. 프로덕션에서는 None이고 아래 실접속을 쓴다.
         `client_factory(url, **kwargs)`는 경로 고르기(원 → 프록시)를 실서버 없이 보기 위한 이음매다.
@@ -115,6 +131,9 @@ class RealMongoReader(MongoReaderPort):
         self._cfg = cfg
         self._clock = clock
         self._default_limit = default_limit
+        self._limits = limits
+        # 도구가 읽을 때만 서버에 거는 시간 제한(ms). 0은 Mongo에서 무제한이라 1 아래로 안 내린다.
+        self._max_ms = None if limits is None else max(1, int(limits.mongo_seconds * 1000))
         self._database_factory = database_factory
         self._route = Route(site, "mongo", cfg.proxy_url, enabled=fallback, pinned=pinned)
         self._client_factory = client_factory or _async_client
@@ -146,7 +165,8 @@ class RealMongoReader(MongoReaderPort):
         return got, self._route.mark(proxy)
 
     def _failed(self, exc: BaseException, source: str) -> ProbeResult:
-        return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source=source + self._route.mark(self._route.on_proxy), clock=self._clock)
+        return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source=source + self._route.mark(self._route.on_proxy), clock=self._clock,
+                                  error_code=error_code(exc))
 
     async def close(self) -> None:
         for name in ("_client", "_proxy_client"):
@@ -159,13 +179,16 @@ class RealMongoReader(MongoReaderPort):
                    sort: list[tuple[str, int]] | None = None,
                    limit: int | None = None,
                    projection: list[str] | None = None) -> ProbeResult:
-        limit = self._default_limit if limit is None else limit
+        limit = rows_wanted(limit, self._default_limit, self._limits)
         source = f"mongo:{self._cfg.database}.{collection} find={filter} limit={limit}"
         if projection:
             source += f" fields={sorted(projection)}"
         problems = filter_problems(filter) + limit_problems(limit)
         if problems:
-            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)
+            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock, error_code="bad_request")
+        over = rows_over(limit, self._limits)
+        if over:
+            return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
         # _id를 빼는 이유: 쓰지 않는데 문서마다 12바이트 + 디코딩이 붙는다.
         fields = {name: 1 for name in projection} | {"_id": 0} if projection else None
 
@@ -174,6 +197,8 @@ class RealMongoReader(MongoReaderPort):
             if sort:
                 cursor = cursor.sort(sort)
             cursor = cursor.limit(limit + 1)          # 잘렸는지 알기 위해 하나 더
+            if self._max_ms is not None:
+                cursor = cursor.max_time_ms(self._max_ms)
             return [to_jsonable(doc) async for doc in cursor]
         try:
             rows, mark = await self._read(read)
@@ -200,9 +225,10 @@ class RealMongoReader(MongoReaderPort):
         source = f"mongo:{self._cfg.database}.{collection} count={filter}"
         problems = filter_problems(filter)
         if problems:
-            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock)
+            return ProbeResult.failed("; ".join(problems), source=source, clock=self._clock, error_code="bad_request")
+        capped = {} if self._max_ms is None else {"maxTimeMS": self._max_ms}
         try:
-            total, mark = await self._read(lambda database: database[collection].count_documents(filter))
+            total, mark = await self._read(lambda database: database[collection].count_documents(filter, **capped))
             return ProbeResult.succeeded(total, source=source + mark, clock=self._clock)
         except Exception as exc:                                   # noqa: BLE001
             return self._failed(exc, source)
