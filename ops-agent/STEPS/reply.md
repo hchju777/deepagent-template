@@ -5,6 +5,26 @@
 
 아래쪽 `(옛 글)` 절은 이 파일을 만들기 전에 측정 기록 안에 적어 두었던 측정 안내("… 측정 #N에서 볼 것")를 옮겨 모은 것이다(11-04 요청). 기록은 그 자리에도 그대로 있다.
 
+## 1-3 — 도구의 문 확인 질문 둘째 (01-01)
+
+[1-3 도구의 문] 확인 질문 3개입니다.
+
+1. `kafka.tail`은 50건이 차면 늘 `complete=false`이고, `next_step`이 "범위를 좁혀 다시 부른다"입니다. `tail`에서 좁힐 인자는 `limit`뿐이라 AI가 `limit`만 줄여 되풀이할 수 있습니다. `kafka.tail`만 "끝의 N건이다. 더 앞은 이 읽기로 못 본다. 없다고 말하지 않는다"로 바꿀까요?
+
+2. `code.trace`의 답에는 "나머지는 code.read로 본다", "code.grep으로 핸들러를 찾아 code.read로 본다"는 안내가 있습니다. 둘 다 닫은 도구라 AI가 부르면 `bad_request`입니다. 조사와 같이 쓰는 글이라 그대로 두었습니다. 도구로 나갈 때만 이 안내를 뺄까요, 2단계에서 `code.read`를 열 때까지 둘까요?
+
+3. 아직 실제 사이트에서 안 돌려 본 읽기입니다. 지난번과 같은 방법으로 실행해 주세요.
+   - `kafka.list_topics` (인자 없음)
+   - `kafka.offsets` `{"topic":"<토픽>"}`
+   - `kafka.message_at` `{"topic":"<토픽>","partition":<번호>,"offset":<위 결과의 end - 1>}`
+   - `kafka.group_offsets` `{"group":"<그룹>"}`
+   - `code.services` (인자 없음)
+   - `code.flow` `{"name":"<서비스 이름>"}`
+
+   답에는 `status`, `error_code`, `complete`, `ms`, `rows`, 접속 주소가 있는지만 적어 주세요. `data`와 주소, 토픽·그룹·서비스 이름은 붙이지 마세요.
+
+---
+
 ## 1-3a — 틀린 `limit`과 넘은 `limit` 회신 (01-01)
 
 [1-3a 회신 — 적용 완료, 커밋 7eaa9d4]
