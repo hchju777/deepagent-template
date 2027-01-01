@@ -120,6 +120,31 @@ async def test_tail은_더_안_오면_멈추고_모자라면_그렇다고_적지
     assert [m["offset"] for m in got.data["messages"]] == [0, 1, 0] and got.envelope.complete
 
 
+@pytest.mark.parametrize("ends,begin,read,why", [
+    ({0: 10_000, 1: 10_000, 2: 10_000}, 0, 48, "파티션마다 끝에서 16건까지만"),
+    ({p: 10_000 for p in range(6)}, 0, 48, "파티션마다 끝에서 8건까지만"),
+    ({0: 10_000, 1: 3}, 0, 28, "파티션마다 끝에서 25건까지만"),
+    ({0: 17, 1: 1, 2: 1}, 0, 18, "파티션마다 끝에서 16건까지만"),
+    ({0: 5, 1: 5, 2: 5}, 0, 15, None),
+    ({0: 16, 1: 16, 2: 16}, 0, 48, None),                             # 나눈 몫과 딱 같으면 다 읽은 것이다
+    ({0: 10_000, 1: 10_000, 2: 10_000}, 9_995, 15, None)])            # 지워지고 남은 것이 다섯씩 — 끝 번호가 커도 다 읽었다
+async def test_tail은_나눠_읽어_limit에_못_미쳐도_남은_것이_있으면_그렇다고_적는다(monkeypatch, ends, begin, read, why):
+    """사내 리뷰 01-01: 1만 건씩 든 파티션 셋에서 16건씩 48건만 읽고 50보다 적어 "다 읽었다"고 했다 — 그러면 부른 쪽이 "없다"고 말한다."""
+    inspector = _inspector(monkeypatch, ends, sorted(ends))
+    _Consumer.begin = begin
+    got = await inspector.tail("t", limit=50)
+    assert len(got.data["messages"]) == read and (got.envelope.complete, got.envelope.truncated_reason) == (why is None, why)
+
+
+async def test_tail이_전부터_적던_까닭은_그대로다(monkeypatch):
+    """파티션마다 남은 것이 있어도, 덜 온 것과 `limit`를 채운 것은 전의 글이 이긴다."""
+    inspector = _inspector(monkeypatch, {0: 10_000, 1: 10_000, 2: 10_000}, [0, 1, 2])
+    _Consumer.stall = True
+    assert "빈 응답 3번" in (await inspector.tail("t", limit=50)).envelope.truncated_reason
+    got = await _inspector(monkeypatch, {0: 10_000, 1: 10_000}, [0, 1]).tail("t", limit=50)
+    assert got.envelope.truncated_reason == "끝에서 50건만"
+
+
 async def test_tail은_첫_배치가_비어도_멈추지_않는다(monkeypatch):
     """사내 측정 #3: 파티션 하나에 `--limit 300`이 0건(8초) — 새 컨슈머의 첫 fetch는 1초를 넘기기 쉬운데 빈 배치 한 번에 멈췄다."""
     inspector = _inspector(monkeypatch, {0: 100}, [0])

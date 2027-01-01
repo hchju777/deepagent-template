@@ -292,6 +292,22 @@ async def test_성공은_데이터와_관측_시각과_잘림을_싣고_source�
     assert (whole.complete, whole.next_step, whole.error, whole.data) == (True, None, None, "v")
 
 
+@pytest.mark.parametrize("action,params,said", [
+    ("kafka.tail", {"topic": "t"}, "끝에서 일부만 봤다 — '없다'고 말할 수 없다. limit를 줄여도 앞은 안 나온다. "
+                                   "앞의 한 건은 kafka.offsets로 범위를 보고 kafka.message_at으로 읽는다"),
+    ("redis.scan", {"pattern": "*"}, "전부가 아니다 — '없다'고 말할 수 없다. 개수에서 끊겼으면 pattern을 좁힌다. "
+                                     "다 못 훑었으면 좁혀도 같다 — 키 이름을 알면 redis.get으로 읽는다"),
+    ("mongo.find", {"collection": "c", "filter": {}}, "전부가 아니다 — 이 답으로 '없다'고 말할 수 없다. 범위를 좁혀 다시 부른다")])
+async def test_잘린_답의_다음_할_일은_읽기마다_다르다(action, params, said):
+    """`tail`에서 좁힐 것은 `limit`뿐이라 "범위를 좁혀"라고 하면 `limit`만 줄여 되풀이한다. 다 못 훑은 SCAN은 좁혀도 같은 자리에서 멈춘다."""
+    def answer(why):
+        return Fake(ProbeResult.succeeded([], source="s", clock=clock, truncated_reason=why))
+    cut, whole = answer("끊음"), answer(None)
+    got = await _door().call(_tools(redis=cut, mongo=cut, kafka=cut), action, params, "c")
+    assert (got.complete, got.next_step) == (False, said)
+    assert (await _door().call(_tools(redis=whole, mongo=whole, kafka=whole), action, params, "c")).next_step is None
+
+
 def _failed(error, code):
     return Fake(ProbeResult.failed(error, source="redis:redis://h.example:6379/0:GET k", clock=clock, error_code=code))
 

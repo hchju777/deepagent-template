@@ -47,6 +47,13 @@ NEXT_STEP: dict[ErrorCode, str] = {
     "failed": "한 번만 더 부르고, 또 실패하면 다른 읽기로 확인한다",
 }
 _PARTIAL = "전부가 아니다 — 이 답으로 '없다'고 말할 수 없다. 범위를 좁혀 다시 부른다"
+# 좁혀도 더 안 나오는 읽기 — 위의 글을 주면 부른 쪽이 `limit`나 `pattern`만 줄여 되풀이한다.
+_PARTIAL_OF = {
+    "kafka.tail": "끝에서 일부만 봤다 — '없다'고 말할 수 없다. limit를 줄여도 앞은 안 나온다. "
+                  "앞의 한 건은 kafka.offsets로 범위를 보고 kafka.message_at으로 읽는다",
+    "redis.scan": "전부가 아니다 — '없다'고 말할 수 없다. 개수에서 끊겼으면 pattern을 좁힌다. "
+                  "다 못 훑었으면 좁혀도 같다 — 키 이름을 알면 redis.get으로 읽는다",
+}
 
 _NO_ADDRESS = {"site_unreachable": "못 붙었다", "site_timeout": "제때 안 끝났다"}
 # 어댑터의 실패 글은 `예외 이름: 글`이고, 프록시까지 실패하면 `… 원 이름: 글 → 프록시 이름: 글`이다.
@@ -178,7 +185,7 @@ class ToolDoor:
                                observed_at=seen.observed_at)
         # 잰 글을 도로 푼 것을 싣는다 — 날짜·튜플이 남으면 서버가 적을 때 잰 것과 달라진다. NaN은 JSON에 없는 수라 글자로.
         return ToolResult(status="ok", site=site, source=source, observed_at=seen.observed_at, complete=seen.complete, truncated_reason=seen.truncated_reason,
-                          next_step=None if seen.complete else _PARTIAL, data=json.loads(raw, parse_constant=str))
+                          next_step=None if seen.complete else _PARTIAL_OF.get(action, _PARTIAL), data=json.loads(raw, parse_constant=str))
 
     def _error(self, code: ErrorCode, error: str, *, site: str, source: str, observed_at=None) -> ToolResult:
         return ToolResult(status="error", error_code=code, error=error, site=site, source=source, observed_at=observed_at or self._clock(), complete=False,

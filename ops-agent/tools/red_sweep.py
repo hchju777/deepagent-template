@@ -4824,7 +4824,7 @@ CASES += [
  ("어댑터의 source를 내보낸다", D_, 'return ToolResult(status="ok", site=site, source=source,', 'return ToolResult(status="ok", site=site, source=got.source,', [_D_OK]),
  ("실패에 어댑터의 source를 싣는다", D_, "self._error(code, _public(got.error, code, action), site=site, source=source,", "self._error(code, _public(got.error, code, action), site=site, source=got.source,", [_D_NAME]),
  ("잘린 답을 다 봤다고 한다", D_, "complete=seen.complete, truncated_reason=seen.truncated_reason,", "complete=True,", [_D_OK]),
- ("잘린 답에 다음 할 일을 안 적는다", D_, "next_step=None if seen.complete else _PARTIAL", "next_step=None", [_D_OK]),
+ ("잘린 답에 다음 할 일을 안 적는다", D_, "next_step=None if seen.complete else _PARTIAL_OF.get(action, _PARTIAL)", "next_step=None", [_D_OK]),
  ("관측 시각을 지금으로 적는다", D_, "source=source, observed_at=seen.observed_at, complete=", "source=source, observed_at=self._clock(), complete=", [_D_OK]),
  ("잰 글이 아닌 원본을 싣는다", D_, "data=json.loads(raw, parse_constant=str)", "data=got.data", [_D_OK]),
  ("NaN을 그대로 싣는다", D_, "json.loads(raw, parse_constant=str)", "json.loads(raw)", [_D_SAFE]),
@@ -4866,7 +4866,27 @@ CASES += [
  ("다른 명령이 상한을 준다", D_MAIN, "clock=clock, seeds=seeds)\n        code, services, flow_graph = tools.code", "clock=clock, seeds=seeds, limits=None)\n        code, services, flow_graph = tools.code", ["tests/toolkit/test_assemble.py::test_상한은_도구_쪽만_준다"]),
 ]
 
-assert len(CASES) >= 2135, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 1-3b — 잘린 답의 다음 할 일, `tail`의 거짓 "다 봤다" ──
+_D_CUT = _DT + "test_잘린_답의_다음_할_일은_읽기마다_다르다"
+_KT = "tests/infrastructure/test_kafka_inspector.py::"
+_K_LEFT, _K_OLD = _KT + "test_tail은_나눠_읽어_limit에_못_미쳐도_남은_것이_있으면_그렇다고_적는다", _KT + "test_tail이_전부터_적던_까닭은_그대로다"
+CASES += [
+ ("잘린 답에 다 같은 말을 한다", D_, "_PARTIAL_OF.get(action, _PARTIAL)", "_PARTIAL", [_D_CUT]),
+ ("잘린 tail에 범위를 좁히라고 한다", D_, '    "kafka.tail": "끝에서 일부만', '    "kafka.tail_": "끝에서 일부만', [_D_CUT]),
+ ("잘린 scan에 범위를 좁히라고만 한다", D_, '    "redis.scan": "전부가 아니다', '    "redis.scan_": "전부가 아니다', [_D_CUT]),
+ ("다 본 답에도 다음 할 일을 적는다", D_, "next_step=None if seen.complete else _PARTIAL_OF.get(action, _PARTIAL)", "next_step=_PARTIAL_OF.get(action, _PARTIAL)", [_D_CUT]),
+ ("나눠 읽고 남은 것이 있어도 다 읽었다고 한다", KI, "            left = any(ends[tp] - begins[tp] > per_partition for tp in tps)\n", "            left = False\n", [_K_LEFT]),
+ ("모든 파티션에 남아야 남았다고 한다", KI, "left = any(ends[tp] - begins[tp] > per_partition", "left = all(ends[tp] - begins[tp] > per_partition", [_K_LEFT]),
+ ("몫만큼 딱 읽은 파티션을 남았다고 한다", KI, "left = any(ends[tp] - begins[tp] > per_partition", "left = any(ends[tp] - begins[tp] >= per_partition", [_K_LEFT]),
+ ("지워진 앞쪽을 남은 것으로 센다", KI, "left = any(ends[tp] - begins[tp] > per_partition", "left = any(ends[tp] > per_partition", [_K_LEFT]),
+ ("남은 까닭에 파티션당 건수 대신 limit를 적는다", KI, 'f"파티션마다 끝에서 {per_partition}건까지만"', 'f"파티션마다 끝에서 {limit}건까지만"', [_K_LEFT]),
+ ("limit를 채운 tail의 글이 바뀐다", KI, """                                  else f"끝에서 {limit}건만" if len(messages) >= limit
+                                  else f"파티션마다 끝에서 {per_partition}건까지만" if left else None))""", """                                  else f"파티션마다 끝에서 {per_partition}건까지만" if left
+                                  else f"끝에서 {limit}건만" if len(messages) >= limit else None))""", [_K_OLD]),
+ ("덜 온 tail의 글이 바뀐다", KI, '더 있을 수 있다" if short\n', '더 있을 수 있다" if short and not left\n', [_K_OLD]),
+]
+
+assert len(CASES) >= 2146, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

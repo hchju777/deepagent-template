@@ -2975,3 +2975,16 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - `python -m src tool mongo.find`를 프로세스로 돌려 여섯 값은 `bad_request`, 201은 `rejected_limit`(둘 다 0ms), 200은 대상까지 나가는 것을 봤다.
 - 테스트 먼저(RED → GREEN). 스윕 +3(2135), 옛 시험을 가리키던 것은 새 시험으로. 문의 사례 92개는 전부 RED. 전체 2135개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
 - 사내 실제 사이트(01-01): `redis.get` 391ms·1건, `kafka.tail` 297ms·50건(`complete=false`), `mongo.list_collections` 891ms·22건 — 셋 다 ok이고 결과에 접속 주소가 없다. 진짜 브로커에서 메시지를 받는 것도 이것으로 봤다.
+
+#### 1-3b (01-01) ✅ — 잘린 답의 다음 할 일, `tail`의 거짓 "다 봤다" (사람 답 01-01)
+
+- `complete=false`인 성공의 `next_step`이 읽기마다 다르다. `kafka.tail`은 `limit`를 줄여도 앞이 안 나오니 `kafka.offsets` → `kafka.message_at`으로 보내고, `redis.scan`은 개수에서 끊긴 것(좁힌다)과 다 못 훑은 것(좁혀도
+  같다 — 키 이름으로 `redis.get`)을 가른다. 나머지는 전의 글이다.
+- `kafka_inspector._tail`: `limit`를 파티션 수로 나눠 읽으므로 1만 건씩 든 파티션 셋에 `limit` 50이면 16건씩 48건이고, 50보다 적어 `complete=true`였다. 이제 (끝 − 시작)이 나눈 몫보다 큰 파티션이 하나라도 있으면
+  "파티션마다 끝에서 N건까지만"이라고 적는다. 전부터 `complete=false`이던 답(덜 온 것, `limit`를 채운 것)과 그 글은 그대로다.
+- 조사·걷기·`peek`도 같은 함수를 쓴다. 파티션이 여럿인 토픽의 `tail`이 이제 "표본이 잘렸다"로 적히고, 그 증거를 인용한 판정에는 표본이 잘렸다는 단서가 붙는다 — 전에는 안 붙었다.
+- `code.trace`의 "code.read로 본다"는 둔다. 2단계에서 `code.read`를 열 때까지 도구 서버를 AI에 붙이지 않는다.
+- 사내 실행(실제 사이트 한 곳): `kafka.list_topics`·`offsets`·`message_at`·`group_offsets`·`code.services` 전부 ok, 1초 안, 주소 없음. `code.flow`는 그 PC에 그래프가 없어 `failed`였고, 그래프를 가리키면 ok다 — 도구 서버를 띄울 곳에도
+  그래프(`output_dir`의 `graph/`)가 있어야 `code.services`를 뺀 code 다섯이 답한다.
+- 남긴 것: 가짜 데이터(`stubs.py`)의 `tail`은 뜬 것이 `limit`보다 많아도 `complete=true`다. 사본에서 진짜와 맞춰 보니 깨지는 시험이 없고 출력 56개도 같았다. 고칠지는 사람에게 묻는다.
+- 테스트 먼저(RED → GREEN). 스윕 +11(2146), 옛 줄을 가리키던 1개는 새 줄로. 이번 사례와 문의 사례 103개는 전부 RED. 전체 2146개는 도는 중.

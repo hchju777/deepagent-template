@@ -490,11 +490,14 @@ class RealKafkaInspector(KafkaInspectorPort):
             messages.sort(key=lambda m: (m["partition"], m["offset"]))
             short = len(messages) < wanted
             why = f"빈 응답 {EMPTY_POLLS}번" if empties >= EMPTY_POLLS else f"{TAIL_WAIT_S:.0f}초"
+            # `limit`를 파티션 수로 나눠 읽는다 — 나머지를 버리거나 한쪽 파티션이 짧으면 `limit`에 못 미쳐도 앞에 남은 것이 있다.
+            left = any(ends[tp] - begins[tp] > per_partition for tp in tps)
             return ProbeResult.succeeded(
                 {"topic": actual, "messages": messages[:limit]},
                 source=source, clock=self._clock,
                 truncated_reason=(f"{why} 뒤 {len(messages)}건만(받을 수 있던 것 {wanted}건) — 더 있을 수 있다" if short
-                                  else f"끝에서 {limit}건만" if len(messages) >= limit else None))
+                                  else f"끝에서 {limit}건만" if len(messages) >= limit
+                                  else f"파티션마다 끝에서 {per_partition}건까지만" if left else None))
         except Exception as exc:                                   # noqa: BLE001
             return self._raised(exc, source)
         finally:
