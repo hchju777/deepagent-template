@@ -1799,3 +1799,37 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   - 예외가 아닌 실패의 코드: 요청이 틀린 것(금지 연산자, 범위 밖 `limit`, 등재 안 된 REST 항목·파라미터, 없는 `path`)은 `bad_request`, HTTP 4xx는 대상이 거절한 것이라 `site_refused`, 5xx와 그 밖은 `failed`.
   - 가짜(stubs)도 크기·건수 상한을 같은 함수로 본다 — 가짜로는 되고 사내에서만 거절되면 안 된다.
 - 방향: **1-2** — 상한은 진짜 redis-server와 진짜 pymongo(로컬 소켓)로도 본다. `limits`를 안 주는 명령들의 출력은 1-1의 기준선과 다시 견준다.
+
+## 도구의 문 — `toolkit/door.py` (01-01, 사람) → 1-3
+
+- 요청:
+  1. `domain/tool_result.py`의 `ToolResult`: `status`·`error_code`·`error`·`site`·`source`·`observed_at`·`complete`·`truncated_reason`·`next_step`·`data`. `ErrorCode`에 `busy`를 더해 같이 쓴다. 읽기가
+     실패했는데 `error_code`가 None이면(코드 읽기) `failed`.
+  2. `ToolDoor(limits, clock, audit).call(site_tools, action, params, caller) -> ToolResult`. 던지지 않는다. 읽기는 `run_action`으로.
+  3. 여는 것: `redis.get`·`scan`·`ttl`, `mongo.find`·`count`·`list_collections`.
+  4. 대상에 나가기 전에 거절: 모르는 인자와 그 사이트에 없는 시스템은 `bad_request`, `limit`가 1 이상 정수가 아니면 `rejected_limit`. `limit`를 안 주면 상한값을 넣는다(`kafka.tail`은 `limit` 없이 못 부른다).
+  5. 동시 읽기: 사이트당 2, 그중 kafka는 1, code는 사이트와 상관없이 프로세스에 2. kafka 차례를 먼저 잡고 사이트 자리를 잡는다 — 거꾸로면 kafka를 기다리는 동안 redis가 막힌다.
+  6. 전체 50초(기다린 시간 포함), kafka 읽기 20초. 차례가 안 와서 끝나면 `busy`, 읽다가 끝나면 `site_timeout`이고 읽기를 취소한다.
+  7. `data`의 JSON이 `result_bytes`를 넘으면 `rejected_limit`. `source`는 action과 인자로 만든다(어댑터의 `source`에는 접속 주소가 있다). `site_unreachable`·`site_timeout`의 `error`에도 접속 주소가 있으니
+     예외 이름만 남긴다.
+  8. `audit`는 부를 때마다 한 번, 거절도: `at`·`caller`·`tool`·`site`·`params`·`code`·`rows`·`ms`. 이름에 pass·secret·token·credential·pwd가 든 인자는 `***`, 문자열은 200자까지, 조회한 데이터는 안 넣는다.
+     `audit`가 실패해도 결과는 돌려주고 stderr에 한 줄.
+  9. CLI `python -m src tool <action> --params '<JSON>' [--stub-seeds 파일]`. 결과는 stdout에 JSON, 감사 줄은 stderr, 실패면 종료 코드 1.
+  10. 1-2의 시험 둘: 상한을 주는 곳에 `__main__` 전체가 아니라 tool 명령 함수 하나만 더하고, `test_dead_settings`의 `ALLOWED`에서 이제 읽는 칸 6개를 지운다.
+- 완료 기준: 5~8 각각 테스트 / 동시에 6개를 불러도 사이트당 최대 2 / 재생에서 녹화에 없는 키는 `not_recorded`, 보통 스텁에서 없는 키는 ok에 data 없음 / 죽은 주소를 부르면 결과 JSON에 그 주소가 없음 / 순찰·조사·
+  리포트 코드는 안 바뀜.
+- **코드 확인**(01-01):
+  - 3의 목록에 Kafka와 코드가 없는데 4는 `kafka.tail`의 `limit`를, 5·6은 kafka와 code의 자리와 시간을, 1은 코드 읽기의 실패를 정한다. 셋이 다 빈말이 되므로 목록의 끝이 빠진 것으로 읽는다: 여섯에 **`kafka.tail`**과
+    **`code.*`**를 더해 연다. 이름이 안 나온 것(`rest.query`, 그 밖의 `kafka.*`, `recompute.*`)은 안 연다. 여는 목록은 상수 하나라 바꾸기 쉽다 — 회신에서 사람에게 확인받는다.
+  - `code.config`·`code.read`는 대상 레포의 설정 파일을 값 그대로 준다. 거기 비밀번호가 적혀 있으면 도구를 부르는 쪽이 본다(회신에 적는다).
+  - 접속 주소는 `site_unreachable`·`site_timeout` 말고도 새어 나온다: 프록시 예비 접속이 걸린 사이트에서는 원 주소의 실패 글이 프록시 쪽 오류 **앞에 붙어** 오고, 그 코드는 프록시 쪽 것이다(`site_refused`·`failed`·
+    `rejected_limit`도 된다). redis 클러스터의 `MOVED <주소>`도 `site_refused`다. 그래서 나머지 코드의 글에서도 주소 꼴을 가린다.
+  - 재생에서는 시계가 스냅샷을 뜬 시각이다. 감사의 `at`은 부른 시각이어야 하므로 CLI가 문에는 실시계를 준다. 결과의 `observed_at`은 어댑터의 것(뜬 시각) 그대로다.
+  - `git_reader`는 기다리기를 그만둬도 git 프로세스를 안 죽인다. 읽기를 취소해도 git은 계속 돌아 "프로세스에 2"가 거짓이 된다 — 끝나지 않은 프로세스는 죽인다.
+- 요청에 없어 정한 것:
+  - 시간이 다 되면 답은 바로 돌려주고, 자리는 취소된 읽기가 **정말 끝났을 때** 비운다. 바로 비우면 정리 중인 접속과 새 읽기가 겹쳐 사이트당 2를 넘고, 정리를 기다려 답하면 50초를 넘는다.
+  - 실패한 결과의 `complete`는 False다 — True면 "다 봤는데 없다"로 읽힌다.
+  - `next_step`은 코드마다 정해 둔 한 줄이다. 성공이고 전부면 None, 잘렸으면 "없다고 말할 수 없다".
+  - `limit`가 상한을 넘으면 문도 거절한다(어댑터의 거절과 같은 코드) — 상한 없이 연 사이트를 넘겨받아도 새지 않는다.
+  - 가리는 것은 안쪽까지다: `filter` 안의 `{"password": …}`도 `***`. 감사의 `code`는 성공이면 null, 부른 쪽이 그만두면 `cancelled`. `rows`는 목록의 길이, `kafka.tail`은 메시지 수, 값 하나면 1, 없으면 0, 실패면 null.
+- 방향: **1-3**.
