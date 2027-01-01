@@ -848,6 +848,7 @@ R3-1 ④ B는 관측되면 그때(10-13 원칙).
 | 1-1 ✅ | 조립을 한 곳으로, 서로 import 금지 | (사람 요청 12-30) `__main__`의 코드 조립 넷을 `src/toolkit/assemble.py`로; `open_site` → `SiteTools`를 `case walk`·`case investigate`가 같이 쓴다; 계층 사이 import 규칙을 테스트로(예외 7개는 목록) | `toolkit/assemble`·`__main__`·`test_layering`·`red_sweep` |
 | 1-2 ✅ | 도구로 읽을 때의 상한과 오류 코드 | (사람 요청 12-31) `ToolLimits`와 app의 `tools` 칸; `open_site`·`build_adapters`에 `limits`; redis 크기·SCAN 상한, mongo 시간 제한, kafka 바이트·시간 상한; `ProbeResult.error_code`와 예외 → 코드 표 한 곳 | `schema_tools`·`error_code`·어댑터 넷·`stubs`·`factory`·`assemble` |
 | 1-3 ✅ | 도구의 문 | (사람 요청 01-01) `ToolDoor.call` → `ToolResult`: 여는 목록, 나가기 전 거절, 사이트당 2·kafka 1·code 2, 전체 50초·kafka 20초, 결과 크기, 주소 안 내보내기, 감사 한 줄; CLI `tool`; `ErrorCode`에 `busy` | `toolkit/door`·`domain/tool_result`·`envelope`·`git_reader`·`__main__` |
+| 1-3 보충 | 여는 목록 17개 | (사람 답 01-01) kafka 넷을 더 열고 `code.config`·`grep`·`read`를 닫는다(비밀값이 있다고 본다 — 값 가리기는 2단계); "프로세스마다 센다"를 설명에; 감사의 `rows`를 새 kafka 읽기에 맞춘다 | `toolkit/door`·`__main__` |
 
 
 

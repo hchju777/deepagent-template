@@ -1833,3 +1833,22 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
   - `limit`가 상한을 넘으면 문도 거절한다(어댑터의 거절과 같은 코드) — 상한 없이 연 사이트를 넘겨받아도 새지 않는다.
   - 가리는 것은 안쪽까지다: `filter` 안의 `{"password": …}`도 `***`. 감사의 `code`는 성공이면 null, 부른 쪽이 그만두면 `cancelled`. `rows`는 목록의 길이, `kafka.tail`은 메시지 수, 값 하나면 1, 없으면 0, 실패면 null.
 - 방향: **1-3**.
+
+## 도구의 문 — 여는 목록 확정 (01-01, 사람) → 1-3 보충
+
+- 확인 질문 4개의 답:
+  1. 지시 3번의 뒷부분이 빠져 전달됐다. 여는 것은 **17개**: `redis.get`·`scan`·`ttl`, `mongo.find`·`count`·`list_collections`, `kafka.list_topics`·`group_offsets`·`tail`·`message_at`·`offsets`,
+     `code.services`·`flow`·`trace`·`callers`·`uses`·`resources`. 나머지는 `rest.query`까지 전부 `bad_request`.
+  2. `code.config`·`code.grep`·`code.read`는 닫는다. 비밀값이 있는지 확인하지 않았고, **있다고 보고** 만든다. 값 가리기는 2단계에서 만들고 그때 연다.
+  3. 제한은 지금처럼 프로세스 안에서 센다. 도구 서버는 POD 2개, POD마다 워커 1개로 띄울 계획이라 사이트당 최대 4(kafka 2)가 된다. POD끼리 나눠 세는 것은 지금 만들지 않는다. `door.py` 설명에 "프로세스마다
+     센다"고 적는다.
+  4. 실제 사이트 실행은 1·2를 고친 커밋을 받은 뒤 사람이 돌려 알려 준다.
+  5. 지시 10번(1-2의 시험 둘)을 받았는지 확인.
+- 완료 기준: 연 것이 정확히 17개인지 보는 시험 / 닫은 code 셋과 `rest.query`는 `bad_request`이고 대상에 안 나감.
+- **코드 확인**(01-01):
+  - 새로 여는 kafka 넷에는 어댑터의 시간 상한이 없다(`kafka_seconds`는 `tail`만 본다). 문의 kafka 20초와 결과 크기가 넷에도 걸리므로 어댑터는 안 고친다.
+  - 감사의 `rows`는 `kafka.tail`만 메시지 수로 센다. `group_offsets`·`offsets`는 파티션 수로, `message_at`은 메시지가 없으면 0으로 세야 뜻이 맞다.
+  - 연 code 여섯이 설정 값을 다른 길로 내보내는지 봤다. `code.flow`의 그래프는 근거로 **설정 파일의 줄 원문**(`text`)을 들고 있지만 답에는 `파일:줄`만 싣는다. 나머지 다섯은 이름과 위치만 준다. 한 줄로 붙여 쓴 설정이면 그
+    줄에 비밀번호도 있으므로, 답에 줄 원문이 안 실리는 것을 시험으로 고정한다.
+  - 10번은 `324faf3`에 들어 있다: 상한을 주는 곳은 `toolkit/assemble.py`의 `open_site`와 `__main__.py`의 `cmd_tool` **함수** 둘만 허용하고, `ALLOWED`의 여섯 칸은 지웠다.
+- 방향: **1-3 보충**.
