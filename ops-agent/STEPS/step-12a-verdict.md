@@ -2964,4 +2964,4 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
   주소가 안 나온다. `kafka.message_at`이 가리킨 메시지가 `result_bytes`(1MB)를 넘으면 받은 뒤에 `rejected_limit`다.
 - 감사의 `rows`: `tail`은 메시지 수, `group_offsets`·`offsets`는 파티션 수, `message_at`은 메시지가 없으면 0.
 - 지시 10번은 `324faf3`에 들어 있다: 상한을 줘도 되는 곳은 `toolkit/assemble.py`의 `open_site`와 `__main__.py`의 `cmd_tool` 함수뿐이고, `test_dead_settings`의 `ALLOWED`에서 여섯 칸을 지웠다.
-- 테스트 먼저(RED → GREEN). 스윕 +10(2132), 옛 줄을 가리키던 3개는 새 줄로. 문의 사례 89개는 전부 RED이고 문법 오류로 빨개진 것은 없다. 전체 2132개는 도는 중.
+- 테스트 먼저(RED → GREEN). 스윕 +10(2132), 옛 줄을 가리키던 3개는 새 줄로. 문의 사례 89개는 전부 RED이고 문법 오류로 빨개진 것은 없다. 전체 2132개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
