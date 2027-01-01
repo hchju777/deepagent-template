@@ -3,7 +3,8 @@
 읽기 자체는 `run_action`이 한다(순찰·조사와 같은 등재 표). 여기는 그 앞뒤만 본다: 무엇을 여는가, 나가기 전에 무엇을 거절하는가, 몇 개가 동시에 도는가,
 얼마나 기다리는가, 무엇을 내보내는가, 무엇을 남기는가. **던지지 않는다** — 단 하나, 부른 쪽이 그만둔 것(`CancelledError`)은 그대로 올린다.
 
-문은 프로세스에 하나다. 자리(`_seats`)가 문에 있어, 문을 둘 만들면 사이트당 둘이 넷이 된다.
+동시 읽기는 **프로세스마다 센다.** 자리(`_seats`)가 문에 있으므로 문은 프로세스에 하나만 만든다 — 둘이면 사이트당 둘이 넷이 된다. 같은 까닭으로 도구 서버를
+POD 2개(워커 1개씩)로 띄우면 한 사이트에 최대 4(그중 kafka 2)까지 나간다. POD끼리 나눠 세지는 않는다.
 """
 import asyncio
 import json
@@ -20,15 +21,19 @@ from src.domain.envelope import ErrorCode, ProbeResult
 from src.domain.tool_result import ToolResult
 from src.toolkit.assemble import SiteTools
 
-# 여는 읽기. 등재 표에 새 줄이 생겨도 여기 적기 전에는 안 열린다 — `code.*`도 이름으로 적는 까닭이다.
+# 여는 읽기. 등재 표에 새 줄이 생겨도 여기 적기 전에는 안 열린다.
+# `code.config`·`code.grep`·`code.read`는 닫아 둔다: 대상 레포의 줄을 원문으로 주는데 거기 비밀값이 있다고 본다. 값을 가리게 된 뒤에 연다.
+# 나머지 `code.*`는 이름과 `파일:줄`만 준다.
 OPEN = frozenset({
     "redis.get", "redis.scan", "redis.ttl",
     "mongo.find", "mongo.count", "mongo.list_collections",
-    "kafka.tail",
-    "code.services", "code.config", "code.grep", "code.read", "code.flow", "code.trace", "code.callers", "code.uses", "code.resources",
+    "kafka.list_topics", "kafka.group_offsets", "kafka.tail", "kafka.message_at", "kafka.offsets",
+    "code.services", "code.flow", "code.trace", "code.callers", "code.uses", "code.resources",
 })
 # `limit`의 상한을 가진 읽기 → `ToolLimits`의 칸. 안 주면 이 값을 넣는다(`kafka.tail`은 포트에 기본값이 없다).
 _LIMIT_FIELD = {"mongo.find": "mongo_rows", "kafka.tail": "kafka_messages"}
+# 답이 겉봉에 싸여 오는 읽기 → 감사의 `rows`로 셀 칸. 겉봉을 세면 늘 1이다.
+_ROWS_FIELD = {"kafka.tail": "messages", "kafka.group_offsets": "partitions", "kafka.offsets": "partitions", "kafka.message_at": "message"}
 
 NEXT_STEP: dict[ErrorCode, str] = {
     "site_unreachable": "잠시 뒤 한 번만 더 부른다. 또 못 붙으면 이 시스템은 지금 못 읽는 것이다 — 데이터가 없다는 뜻이 아니다",
@@ -213,8 +218,9 @@ def _public(error: str, code: ErrorCode, action: str) -> str:
 
 
 def _rows(action: str, data: Any) -> int:
-    if action == "kafka.tail" and isinstance(data, dict) and isinstance(data.get("messages"), list):
-        data = data["messages"]
+    field = _ROWS_FIELD.get(action)
+    if isinstance(data, dict) and field in data and isinstance(data[field], (list, dict, type(None))):
+        data = data[field]
     return 0 if data is None else len(data) if isinstance(data, list) else 1
 
 

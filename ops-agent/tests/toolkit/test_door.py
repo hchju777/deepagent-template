@@ -79,17 +79,46 @@ TAIL = ("kafka.tail", {"topic": "t"}, "c")
 
 # ── 무엇을 여는가 ─────────────────────────────────────────────────────
 
-def test_여는_것은_적어_둔_것뿐이고_전부_등재된_읽기다():
-    assert OPEN == {"redis.get", "redis.scan", "redis.ttl", "mongo.find", "mongo.count", "mongo.list_collections", "kafka.tail",
-                    *(name for name in ACTIONS if name.startswith("code."))}
-    assert OPEN <= set(ACTIONS)
+def test_여는_것은_정확히_열일곱이고_전부_등재된_읽기다():
+    assert len(OPEN) == 17 and OPEN <= set(ACTIONS) and OPEN == {
+        "redis.get", "redis.scan", "redis.ttl",
+        "mongo.find", "mongo.count", "mongo.list_collections",
+        "kafka.list_topics", "kafka.group_offsets", "kafka.tail", "kafka.message_at", "kafka.offsets",
+        "code.services", "code.flow", "code.trace", "code.callers", "code.uses", "code.resources"}
 
 
-@pytest.mark.parametrize("action", ["rest.query", "kafka.message_at", "kafka.list_topics", "recompute.count", "mongo.aggregate", "redis.close", "", None, ["redis.get"]])
-async def test_안_연_것은_나가지_않고_틀린_요청이다(action):
+CLOSED = {"code.config": {"service": "s"}, "code.grep": {"patterns": ["p"]}, "code.read": {"service": "s", "path": "p"}, "rest.query": {"entry": "e", "params": {}},
+          "kafka.count_type": {"topic": "t", "class": "C"}, "recompute.count": {"collection": "c", "filter": {}, "expect": {}},
+          "recompute.sum": {"collection": "c", "filter": {}, "field": "f", "expect": {}}}
+
+
+def test_등재된_읽기는_열었거나_닫았다():
+    """등재 표에 새 줄이 생기면 여기서 걸린다 — 열지 닫을지는 사람이 정한다."""
+    assert set(CLOSED) == set(ACTIONS) - OPEN
+
+
+@pytest.mark.parametrize("action,params", [*CLOSED.items(), *((name, {}) for name in ("mongo.aggregate", "redis.close", "code", "", None, ["redis.get"]))])
+async def test_안_연_것은_나가지_않고_틀린_요청이다(action, params):
+    """인자는 맞게 준다 — 인자가 틀려서가 아니라 안 열어서 거절하는 것을 본다."""
     every = Fake()
-    got = await _door().call(_tools(redis=every, mongo=every, kafka=every, rest=every, code=every), action, {"entry": "e", "params": {}}, "c")
+    got = await _door().call(_tools(redis=every, mongo=every, kafka=every, rest=every, code=every), action, params, "c")
     assert (got.status, got.error_code, every.calls) == ("error", "bad_request", []) and got.observed_at == T0 and got.complete is False
+    assert got.error.startswith("안 여는 읽기")
+
+
+KAFKA = {"kafka.list_topics": {}, "kafka.group_offsets": {"group": "g"}, "kafka.tail": {"topic": "t"}, "kafka.message_at": {"topic": "t", "partition": 0, "offset": 1},
+         "kafka.offsets": {"topic": "t"}}
+
+
+@pytest.mark.parametrize("action,params", KAFKA.items())
+async def test_연_kafka_읽기는_전부_차례와_시간과_크기를_지킨다(action, params):
+    """어댑터의 시간 상한은 `tail`에만 있다 — 나머지 넷은 문이 안 끊으면 aiokafka의 40초를 기다린다."""
+    got = await _door(kafka_seconds=0.05).call(_tools(kafka=Fake(seconds=1)), action, params, "c")
+    assert got.error_code == "site_timeout" and "kafka_seconds" in got.error
+    both, door = Fake(seconds=0.02), _door()
+    await asyncio.gather(*(door.call(_tools(kafka=both), action, params, "c") for _ in range(3)))
+    assert both.peak == 1 and len(both.calls) == 3
+    assert (await _door(result_bytes=10).call(_tools(kafka=Fake("가" * 10)), action, params, "c")).error_code == "rejected_limit"
 
 
 # ── 나가기 전의 거절 ──────────────────────────────────────────────────
@@ -123,9 +152,8 @@ async def test_limit를_안_주면_상한값이_들어가고_준_값은_그대�
     assert [kwargs for _, _, kwargs in every.calls] == [{"limit": 7}, {"limit": 7}, {"limit": 1}, {"limit": 6}]
     assert "limit=7" in got.source and find == {"collection": "c", "filter": {}}         # 물은 것을 말하고, 부른 쪽의 dict는 안 고친다
     every.calls.clear()
-    await door.call(tools, "code.read", {"service": "s", "path": "p"}, "c")
-    assert every.calls == [("read", ("s", "p"), {})]                                      # 줄 수의 상한은 없다 — 지어 넣지 않는다
-    assert (await door.call(tools, "code.read", {"service": "s", "path": "p", "limit": 0}, "c")).error_code == "rejected_limit"
+    await door.call(tools, "code.flow", {"name": "n"}, "c")
+    assert every.calls == [("flow", ("n",), {})]                                          # `limit`이 없는 읽기에는 안 넣는다
 
 
 # ── 자리 ─────────────────────────────────────────────────────────────
@@ -195,7 +223,7 @@ async def test_전체_시간에_기다린_시간이_든다():
 
 
 async def test_kafka_읽기는_따로_짧고_차례를_기다린_시간은_안_든다():
-    got = await _door(kafka_seconds=0.05).call(_tools(kafka=Fake(seconds=30)), *TAIL)
+    got = await _door(kafka_seconds=0.05).call(_tools(kafka=Fake(seconds=1)), *TAIL)
     assert got.error_code == "site_timeout" and "kafka_seconds" in got.error
     door, kafka = _door(kafka_seconds=0.5), Fake(seconds=0.3)
     both = await asyncio.gather(*(door.call(_tools(kafka=kafka), *TAIL) for _ in range(2)))
@@ -303,7 +331,7 @@ async def test_죽은_주소를_불러도_결과에_그_주소가_없다(tmp_pat
         "redis": {"url": "redis://127.0.0.1:1"}, "kafka": {"consumer": {"bootstrap_server": ["127.0.0.1:1"], "topic": {"t": "t"}}}}})
     tools = open_site(site, knowledge_root=tmp_path, graph_dir=tmp_path, clock=clock, limits=ToolLimits())
     try:
-        for call in (GET, TAIL, ("redis.scan", {"pattern": "*"}, "c"), ("redis.ttl", {"key": "k"}, "c")):
+        for call in (GET, ("redis.scan", {"pattern": "*"}, "c"), ("redis.ttl", {"key": "k"}, "c"), *((name, params, "c") for name, params in KAFKA.items())):
             got = await _door().call(tools, *call)
             assert got.error_code == "site_unreachable" and "127.0.0.1" not in got.model_dump_json() and "ConnectionError" in got.error, got
     finally:
@@ -320,13 +348,37 @@ async def test_재생에서_녹화에_없는_키는_not_recorded이고_보통_�
     assert (got.status, got.data, got.complete) == ("ok", None, True)
 
 
-async def test_코드_읽기는_진짜_체크아웃에서_돈다(tmp_path):
-    from tests.toolkit.test_assemble import _site
-    tools = open_site(_site(tmp_path), knowledge_root=tmp_path / "knowledge", graph_dir=tmp_path / "x", clock=clock, seeds={}, limits=ToolLimits())
-    got = await _door().call(tools, "code.services", {}, "c")
-    assert got.status == "ok" and [row["service"] for row in got.data] == ["processor"] and got.source == "code.services"
-    got = await _door().call(tools, "code.read", {"service": "없는서비스", "path": "a.py"}, "c")
-    assert got.error_code == "failed" and "없는서비스" in got.error
+def test_연_코드_읽기는_설정과_코드의_줄을_안_내보낸다(tmp_path, monkeypatch, capsys):
+    """`code.config`·`grep`·`read`를 닫은 까닭은 대상 레포에 비밀값이 있다고 보기 때문이다. 흐름 그래프는 근거로 그 줄의 원문을 들고 있다 —
+    한 줄로 붙여 쓴 설정이면 토픽 이름의 근거 줄에 비밀번호도 있다. 답에는 `파일:줄`만 나가야 한다."""
+    from src.config.loader import load_site_config
+    from tests.knowledge.test_cli_code import _flow_tree, _run
+    from tests.support import git
+
+    monkeypatch.setenv("GRAPHIFY_BIN", str(tmp_path / "없는-graphify"))
+    root, checkout, graph = _flow_tree(tmp_path), tmp_path / "checkout", tmp_path / "out" / "graph" / "mx"
+    config = checkout / "config/gbm/mx.json"
+    config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8")), "password": "아주비밀"}, ensure_ascii=False), encoding="utf-8")
+    writer = checkout / "sink/writer.py"
+    writer.write_text(writer.read_text(encoding="utf-8").replace(".insert_one(m)", '.insert_one({**m, "token": "아주비밀"})'), encoding="utf-8")
+    git("add", "-A", cwd=checkout)
+    git("commit", "-qm", "secret", cwd=checkout)
+    assert _run(root, tmp_path, monkeypatch, capsys, "code", "graph")[0] == 0
+    assert "아주비밀" in (graph / "overlay.json").read_text(encoding="utf-8")                  # 그래프는 들고 있다
+    site, _ = load_site_config(root, "mx", "gumi", env={})
+    tools, door = open_site(site, knowledge_root=tmp_path / "knowledge", graph_dir=graph, clock=clock, seeds={}, limits=ToolLimits()), _door()
+    asks = [("code.services", {}), ("code.flow", {"name": "mx.alarm.main"}), ("code.flow", {"name": "sink"}), ("code.flow", {"name": "alarm_events"}),
+            ("code.trace", {"endpoint": "/summary/badge"}), ("code.callers", {"name": "badge"}), ("code.uses", {"name": "alarm_events"}),
+            ("code.resources", {"name": "sink.writer.run"}), ("code.flow", {"name": "없는이름"})]
+
+    async def go():
+        return [(action, await door.call(tools, action, params, "c")) for action, params in asks]
+    *said, (_, unknown) = asyncio.run(go())
+    assert all(got.status == "ok" and got.data for _, got in said), said
+    assert {action for action, _ in said} == {name for name in OPEN if name.startswith("code.")}
+    assert "아주비밀" not in "".join(got.model_dump_json() for _, got in said)
+    assert "config/gbm/mx.json:L1" in said[1][1].data                                        # 근거의 자리는 나간다
+    assert unknown.error_code == "failed" and "없는이름" in unknown.error
 
 
 # ── 감사 ─────────────────────────────────────────────────────────────
@@ -349,10 +401,16 @@ async def test_감사는_부를_때마다_한_번이고_거절도_남고_데이�
     assert records[1]["params"]["limit"] == 200 and isinstance(records[0]["ms"], int) and "아주비밀" not in json.dumps(records, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("data,rows", [("글", 1), ({"topic": "t"}, 1), ({"messages": None}, 1), ([1, 2], 2), (None, 0)])
-async def test_데이터의_모양이_달라도_감사는_안_빠진다(data, rows):
+@pytest.mark.parametrize("action,data,rows", [
+    ("kafka.tail", {"topic": "t", "messages": [1, 2]}, 2), ("kafka.tail", {"topic": "t", "messages": []}, 0),
+    ("kafka.group_offsets", {"group": "g", "total_lag": 9, "partitions": [1, 2, 3]}, 3), ("kafka.offsets", {"topic": "t", "partitions": [1], "messages": 70}, 1),
+    ("kafka.message_at", {"found": True, "message": {"value": 1}}, 1), ("kafka.message_at", {"found": False, "message": None}, 0), ("kafka.list_topics", ["a", "b"], 2),
+    # 모양이 달라도 감사는 안 빠진다.
+    ("kafka.tail", "글", 1), ("kafka.tail", {"topic": "t"}, 1), ("kafka.tail", {"messages": None}, 0), ("kafka.tail", [1, 2], 2), ("kafka.tail", None, 0),
+    ("kafka.message_at", "글", 1), ("kafka.offsets", {"partitions": 3}, 1)])
+async def test_감사의_rows는_읽은_건수다(action, data, rows):
     records = []
-    assert (await _door(records.append).call(_tools(kafka=Fake(data)), *TAIL)).status == "ok" and [r["rows"] for r in records] == [rows]
+    assert (await _door(records.append).call(_tools(kafka=Fake(data)), action, KAFKA[action], "c")).status == "ok" and [r["rows"] for r in records] == [rows]
 
 
 async def test_감사의_ms는_기다린_시간까지다():

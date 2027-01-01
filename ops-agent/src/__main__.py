@@ -3145,7 +3145,7 @@ def build_parser() -> argparse.ArgumentParser:
     schedule.set_defaults(run=cmd_schedule)
 
     tool = sub.add_parser("tool", help="도구 서버가 줄 답을 그대로 본다 — 결과는 stdout에 JSON, 감사 줄은 stderr")
-    tool.add_argument("action", help="redis.get, mongo.find, kafka.tail, code.grep … (안 여는 이름을 대면 여는 목록을 말한다)")
+    tool.add_argument("action", help="redis.get, mongo.find, kafka.tail, code.flow … (안 여는 이름을 대면 여는 목록을 말한다)")
     tool.add_argument("--params", default="{}", help="인자 JSON 객체 — 예: '{\"key\": \"oee:L3\"}'")
     tool.add_argument("--stub-seeds", help="이 파일이 있으면 실접속 대신 가짜 데이터를 쓴다")
     _add_site_options(tool, sub=True)

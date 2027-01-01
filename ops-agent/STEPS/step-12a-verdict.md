@@ -2936,7 +2936,7 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - 바깥의 에이전트가 대상을 읽는 길 하나. 요청·코드 확인·정한 것은 [review-12a-4.md](review-12a-4.md).
 - `src/toolkit/door.py`의 `ToolDoor(limits, clock, audit).call(site_tools, action, params, caller)` → `src/domain/tool_result.py`의 `ToolResult`. 읽기는 `run_action`이 하고 문은 그 앞뒤만 본다. 던지지 않는다
   (부른 쪽이 그만둔 `CancelledError`만 그대로 올린다). **문은 프로세스에 하나다** — 자리가 문에 있어, 둘을 만들면 사이트당 둘이 넷이 된다.
-- 여는 것은 상수 `OPEN` 하나: 요청에 적힌 여섯 + `kafka.tail` + `code.*` 아홉. **뒤의 둘은 요청의 3번 목록에는 없다** — 1·4·5·6번이 둘의 동작을 정하고 있어 빠진 것으로 읽었다. 사람의 확인을 기다린다.
+- 여는 것은 상수 `OPEN` 하나: 요청에 적힌 여섯 + `kafka.tail` + `code.*` 아홉. **뒤의 둘은 요청의 3번 목록에는 없다** — 1·4·5·6번이 둘의 동작을 정하고 있어 빠진 것으로 읽었다. 사람의 답으로 바뀌었다 — 아래 1-3 보충.
 - 자리: 사이트마다 (kafka 차례, 사이트 자리), 프로세스에 code 자리. kafka는 차례 → 자리 순서로 잡는다. 시간이 다 되면 답은 바로 주고 자리는 취소된 읽기가 정말 끝날 때 빈다 — 그사이 부르면 `busy`일 수 있다.
 - 나가는 글: `source`는 action과 인자. `site_unreachable`·`site_timeout`은 예외 이름만, 나머지 코드는 주소 꼴(URL, `호스트:포트`, `('호스트', 포트)`, IPv4)을 `<주소>`로. 코드 읽기의 글은 안 가린다(`파일:줄`이 같은 꼴이다).
 - `data`는 크기를 잰 JSON을 도로 푼 것이다 — 날짜·튜플·NaN·짝 없는 서로게이트가 남으면 서버가 적을 때 잰 것과 달라지거나 터진다.
@@ -2951,3 +2951,17 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
   - 무작위로 취소하고 시간을 넘긴 60판(40부름씩) 뒤에 자리가 전부 돌아왔다. 진짜 Kafka 브로커에서 메시지를 받는 것은 여전히 못 봤다.
 - `src/application`·`patrol`·`report`는 안 고쳤다. `report aggregate`는 바이트까지, `report render`·걷기·조사의 출력 56개는 시각만 빼고 기준선과 같다.
 - 테스트 먼저(RED → GREEN). 스윕 +79(2122): 새 사례는 전부 RED이고 문법 오류로 빨개진 것은 없다. 전체 2122개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
+
+#### 1-3 보충 (01-01) ✅ — 여는 목록 17개 (사람 답 01-01)
+
+- `OPEN`은 17개다: redis 3, mongo 3, kafka 5(`list_topics`·`group_offsets`·`tail`·`message_at`·`offsets`), code 6(`services`·`flow`·`trace`·`callers`·`uses`·`resources`). 나머지 등재된 읽기 일곱(`code.config`·`code.grep`·
+  `code.read`·`rest.query`·`kafka.count_type`·`recompute.*`)은 인자가 맞아도 `bad_request`이고 대상에 안 나간다. 등재 표에 새 줄이 생기면 열지 닫을지 정하라고 시험이 말한다.
+- `code.config`·`code.grep`·`code.read`는 대상 레포의 줄을 원문으로 준다. 거기 비밀값이 있다고 보고 닫았다. 값 가리기는 2단계에서 만들고 그때 연다.
+- 열어 둔 code 여섯이 다른 길로 그 줄을 내보내지 않는지 봤다. 흐름 그래프(`overlay.json`)는 근거로 설정·코드 줄의 원문을 들고 있지만 답에는 `파일:줄`만 싣는다. 한 줄로 붙여 쓴 설정과 코드 줄에 가짜 비밀값을 넣고 진짜
+  `code graph`로 번들을 만들어 여섯을 다 불러 본 시험으로 고정했다. 다만 `code.trace`의 답에는 "나머지는 code.read로 본다"는 안내가 남는다(조사와 같은 글이다) — 부르면 `bad_request`다.
+- 동시 읽기는 프로세스마다 센다(`door.py` 설명에 적었다). POD 2개(워커 1개씩)면 사이트당 최대 4(kafka 2), code는 합쳐서 4다.
+- 새로 연 kafka 넷은 어댑터에 시간 상한이 없다 — 문의 kafka 20초가 끊는다. 진짜 aiokafka로 봤다: 답 없는 소켓이면 상한(1.5초로 줄여 봄)에 `site_timeout`이고 소켓이 다 닫히며, 죽은 주소면 `site_unreachable`이고
+  주소가 안 나온다. `kafka.message_at`이 가리킨 메시지가 `result_bytes`(1MB)를 넘으면 받은 뒤에 `rejected_limit`다.
+- 감사의 `rows`: `tail`은 메시지 수, `group_offsets`·`offsets`는 파티션 수, `message_at`은 메시지가 없으면 0.
+- 지시 10번은 `324faf3`에 들어 있다: 상한을 줘도 되는 곳은 `toolkit/assemble.py`의 `open_site`와 `__main__.py`의 `cmd_tool` 함수뿐이고, `test_dead_settings`의 `ALLOWED`에서 여섯 칸을 지웠다.
+- 테스트 먼저(RED → GREEN). 스윕 +10(2132), 옛 줄을 가리키던 3개는 새 줄로. 문의 사례 89개는 전부 RED이고 문법 오류로 빨개진 것은 없다. 전체 2132개는 도는 중.

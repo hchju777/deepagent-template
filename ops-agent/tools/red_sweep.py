@@ -4768,10 +4768,19 @@ _D_BYTES, _D_OK = _DT + "test_결과의_JSON이_상한을_넘으면_거절하고
 _D_NAME, _D_ADDR, _D_NONE = _DT + "test_못_붙음과_시간_초과의_글에는_예외_이름만_남는다", _DT + "test_다른_실패의_글에서도_주소_꼴은_가린다", _DT + "test_코드가_없는_실패는_failed이고_파일과_줄은_안_가린다"
 _D_SAFE, _D_AUD, _D_MASK = _DT + "test_던지지_않는다", _DT + "test_감사는_부를_때마다_한_번이고_거절도_남고_데이터는_안_남는다", _DT + "test_감사는_비밀_이름의_인자를_가리고_문자열을_200자에서_자른다"
 _D_BROKEN, _D_ARGS, _D_OPEN = _DT + "test_감사가_실패해도_결과는_돌려주고_stderr에_한_줄이다", _DT + "test_모르는_인자와_모자란_인자와_객체가_아닌_것은_틀린_요청이다", _DT + "test_안_연_것은_나가지_않고_틀린_요청이다"
+_D_17, _D_ALLK, _D_ROWS = _DT + "test_여는_것은_정확히_열일곱이고_전부_등재된_읽기다", _DT + "test_연_kafka_읽기는_전부_차례와_시간과_크기를_지킨다", _DT + "test_감사의_rows는_읽은_건수다"
 _DR_PAIR = _DR + "test_앞뒤가_안_맞는_답은_만들_수_없다"
 CASES += [
  ("등재된 읽기를 전부 연다", D_, "if not isinstance(action, str) or action not in OPEN:", "if not isinstance(action, str) or action not in ACTIONS:", [_D_OPEN]),
- ("여는 목록에 rest가 슬쩍 든다", D_, '    "kafka.tail",\n', '    "kafka.tail", "rest.query",\n', [_DT + "test_여는_것은_적어_둔_것뿐이고_전부_등재된_읽기다"]),
+ ("여는 목록에 rest가 슬쩍 든다", D_, '"kafka.offsets",\n', '"kafka.offsets", "rest.query",\n', [_D_17, _D_OPEN]),
+ ("code.read가 열린다", D_, '"code.services", "code.flow",', '"code.services", "code.read", "code.flow",', [_D_17, _D_OPEN]),
+ ("code.config가 열린다", D_, '"code.services", "code.flow",', '"code.services", "code.config", "code.flow",', [_D_17, _D_OPEN]),
+ ("code.grep이 열린다", D_, '"code.services", "code.flow",', '"code.services", "code.grep", "code.flow",', [_D_17, _D_OPEN]),
+ ("kafka.message_at이 닫힌다", D_, '"kafka.tail", "kafka.message_at",', '"kafka.tail",', [_D_17]),
+ ("등재 표의 새 줄을 아무도 안 정한다", ROOT / "src/domain/actions.py", '    "kafka.count_type":    (', '    "kafka.lag": ("kafka", "lag", (), ()),\n    "kafka.count_type":    (', [_DT + "test_등재된_읽기는_열었거나_닫았다"]),
+ ("tail 말고는 kafka 차례를 안 센다", D_, 'return (kafka, seat) if action.startswith("kafka.") else', 'return (kafka, seat) if action == "kafka.tail" else', [_D_ALLK]),
+ ("tail 말고는 kafka의 시간을 안 건다", D_, 'if action.startswith("kafka.") and self._limits', 'if action == "kafka.tail" and self._limits', [_D_ALLK]),
+ ("흐름의 답에 설정 줄의 원문이 실린다", ROOT / "src/knowledge/flow.py", "             f\"{e.get('source_file', '?')}:{e.get('source_location', '?')}\"\n             for e in ranked[:limit]]", "             f\"{e.get('source_file', '?')}:{e.get('source_location', '?')} {e.get('text', '')}\"\n             for e in ranked[:limit]]", [_DT + "test_연_코드_읽기는_설정과_코드의_줄을_안_내보낸다"]),
  ("글자가 아닌 action에 던진다", D_, "if not isinstance(action, str) or action not in OPEN:", "if action not in OPEN:", [_D_OPEN]),
  ("객체가 아닌 params를 그대로 쓴다", D_, "        if not isinstance(params, dict):\n            return \"bad_request\"", "        if False:\n            return \"bad_request\"", [_D_ARGS]),
  ("모르는 인자를 그냥 넘긴다", D_, "        if problem is not None:\n", "        if False:\n", [_D_ARGS]),
@@ -4803,7 +4812,9 @@ CASES += [
  ("그만둔 부름의 감사가 없다", D_, "            self._record(caller=caller, action=action, site=site, params=params, result=result,", "            result is None or self._record(caller=caller, action=action, site=site, params=params, result=result,", [_D_QUIT]),
  ("결과 크기를 글자로 잰다", D_, "size, most = len(raw),", 'size, most = len(raw.decode("utf-8")),', [_D_BYTES]),
  ("못 적는 글자를 그대로 싣는다", D_, 'default=str).encode("utf-8", "replace")', 'default=str).encode("utf-8", "surrogatepass")', [_D_OK]),
- ("데이터의 모양이 다르면 감사가 빠진다", D_, 'if action == "kafka.tail" and isinstance(data, dict) and isinstance(data.get("messages"), list):', 'if action == "kafka.tail":', [_DT + "test_데이터의_모양이_달라도_감사는_안_빠진다"]),
+ ("데이터의 모양이 다르면 감사가 빠진다", D_, "    if isinstance(data, dict) and field in data and isinstance(data[field], (list, dict, type(None))):\n", "    if field:\n", [_D_ROWS]),
+ ("파티션 수를 하나로 센다", D_, '"kafka.group_offsets": "partitions", "kafka.offsets": "partitions", ', "", [_D_ROWS]),
+ ("없는 메시지를 한 건으로 센다", D_, ', "kafka.message_at": "message"}', "}", [_D_ROWS]),
  ("딱 상한인 결과도 거절한다", D_, "        if size > most:\n", "        if size >= most:\n", [_D_BYTES]),
  ("큰 결과를 그대로 준다", D_, "        if size > most:\n", "        if False:\n", [_D_BYTES]),
  ("어댑터의 source를 내보낸다", D_, 'return ToolResult(status="ok", site=site, source=source,', 'return ToolResult(status="ok", site=site, source=got.source,', [_D_OK]),
@@ -4823,7 +4834,7 @@ CASES += [
  ("던진 예외의 글을 내보낸다", D_, 'f"도구가 던졌다 — {type(exc).__name__}", site=site, source=_text(action))', 'f"도구가 던졌다 — {exc!r}", site=site, source=None)', [_D_SAFE]),
  ("거절은 감사에 안 남긴다", D_, "            self._record(caller=caller, action=action, site=site, params=params, result=result,", "            result.error_code == \"bad_request\" or self._record(caller=caller, action=action, site=site, params=params, result=result,", [_D_AUD]),
  ("감사에 데이터를 넣는다", D_, '"rows": _rows(action, result.data) if', '"rows": result.data if', [_D_AUD]),
- ("kafka의 건수를 하나로 센다", D_, '        data = data["messages"]\n', "        pass\n", [_D_AUD]),
+ ("kafka의 건수를 하나로 센다", D_, '        data = data[field]\n', "        pass\n", [_D_AUD, _D_ROWS]),
  ("실패를 0건으로 적는다", D_, 'result.status == "ok" else None, "ms": ms})', 'result.status == "ok" else 0, "ms": ms})', [_D_AUD]),
  ("감사에 넣은 상한값을 안 적는다", D_, "                params = self._with_limit(action, params)\n                result = await self._read(site_tools, action, params, site=site)", "                result = await self._read(site_tools, action, self._with_limit(action, params), site=site)", [_D_AUD]),
  ("비밀 이름을 대소문자대로만 본다", D_, 'r"pass|secret|token|credential|pwd", re.IGNORECASE', 'r"pass|secret|token|credential|pwd"', [_D_MASK]),
@@ -4851,7 +4862,7 @@ CASES += [
  ("다른 명령이 상한을 준다", D_MAIN, "clock=clock, seeds=seeds)\n        code, services, flow_graph = tools.code", "clock=clock, seeds=seeds, limits=None)\n        code, services, flow_graph = tools.code", ["tests/toolkit/test_assemble.py::test_상한은_도구_쪽만_준다"]),
 ]
 
-assert len(CASES) >= 2122, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+assert len(CASES) >= 2132, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:
