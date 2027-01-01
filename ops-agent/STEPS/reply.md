@@ -5,7 +5,37 @@
 
 아래쪽 `(옛 글)` 절은 이 파일을 만들기 전에 측정 기록 안에 적어 두었던 측정 안내("… 측정 #N에서 볼 것")를 옮겨 모은 것이다(11-04 요청). 기록은 그 자리에도 그대로 있다.
 
+## 1-3 보충 — 여는 목록 17개 회신 (01-01)
+
+[1-3 보충 회신 — 1·2·3·5 적용 완료, 커밋 3a2c607]
+
+1. 여는 것은 정확히 17개입니다. `redis.scan`, `kafka.*`로 읽었습니다(지시문의 `redis, scan`과 `kakfa`는 오타로 봤습니다). 나머지 등재된 읽기 7개는 인자가 맞아도 `bad_request`이고 대상에 안 나갑니다: `code.config`, `code.grep`, `code.read`, `rest.query`, `kafka.count_type`, `recompute.count`, `recompute.sum`.
+2. `code.config`·`code.grep`·`code.read`는 닫았습니다. 열어 둔 code 6개가 다른 길로 설정 값을 내보내는지도 봤습니다. 흐름 그래프 파일에는 근거로 설정 줄의 원문이 들어 있지만 답에는 `파일:줄`만 나갑니다. 가짜 비밀값을 넣은 레포로 시험해 고정했습니다.
+3. 제한은 그대로 프로세스 안에서 셉니다. `door.py` 설명에 "프로세스마다 센다"와, POD 2개(워커 1개씩)면 사이트당 최대 4(kafka 2)라는 것을 적었습니다.
+5. 지시문 10번도 받았고 `324faf3`에 이미 들어 있습니다. `test_상한은_도구_쪽만_준다`는 `__main__`에서 `cmd_tool` 함수 하나만 허용하고, `ALLOWED`에서는 6개를 지웠습니다.
+
+테스트는 `2738 passed, 1 skipped`, 실패 2개입니다(전부터 있던 스트리밍 시험). 문의 RED 스윕 사례 89개는 모두 빨갛습니다. 전체 2132개는 도는 중입니다.
+
+알아 두실 것
+- 새로 연 kafka 4개에는 어댑터의 시간 상한이 없어 문의 20초가 끊습니다.
+- `kafka.message_at`이 가리킨 메시지가 1MB를 넘으면 받은 뒤에 `rejected_limit`입니다.
+- `code.trace`의 답에는 "나머지는 code.read로 본다"는 안내가 남아 있습니다. 조사와 같이 쓰는 글이라 안 고쳤고, 부르면 `bad_request`입니다.
+
+4번은 커밋 `3a2c607` 이후를 받아 실제 사이트 한 곳에서 실행해 주세요.
+
+```powershell
+python -m src tool redis.get --gbm <gbm> --fct <fct> --params '{\"key\":\"<있는 키>\"}'
+python -m src tool kafka.list_topics --gbm <gbm> --fct <fct>
+python -m src tool kafka.tail --gbm <gbm> --fct <fct> --params '{\"topic\":\"<토픽>\"}'
+```
+
+PowerShell 7.3 이상이면 `\` 없이 `'{"key":"..."}'`로 적습니다. 답에는 `status`, `error_code`, `complete`, 감사 줄의 `ms`와 `rows`, 결과 JSON에 접속 주소가 있는지만 적어 주세요. `data`와 주소는 붙이지 마세요.
+
+---
+
 ## 1-3 — 도구의 문 확인 질문 (01-01)
+
+(답 받음 01-01 — 위 절에 적용했다. 4번의 실행만 남았다.)
 
 [1-3 도구의 문] 확인 질문 4개입니다.
 
