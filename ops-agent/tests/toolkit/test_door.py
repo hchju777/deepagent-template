@@ -134,12 +134,24 @@ async def test_그_사이트에_없는_시스템은_틀린_요청이다():
     assert got.error_code == "bad_request" and "mongo" in got.error
 
 
-@pytest.mark.parametrize("limit", [0, -1, "5", 5.0, True, None, [1], 8])
-@pytest.mark.parametrize("action,params", [("mongo.find", {"collection": "c", "filter": {}}), ("kafka.tail", {"topic": "t"})])
-async def test_limit가_1_이상_정수가_아니거나_상한을_넘으면_나가지_않고_거절한다(action, params, limit):
+LIMITED = [("mongo.find", {"collection": "c", "filter": {}}), ("kafka.tail", {"topic": "t"})]
+
+
+@pytest.mark.parametrize("limit,shown", [(0, "0"), (-1, "-1"), ("5", '"5"'), (5.0, "5.0"), (1000.0, "1000.0"), (True, "true"), (None, "null"), ([1], "[1]")])
+@pytest.mark.parametrize("action,params", LIMITED)
+async def test_limit가_1_이상의_정수가_아니면_틀린_요청이고_나가지_않는다(action, params, limit, shown):
+    """`rejected_limit`이면 다음 할 일이 "limit를 줄여"라서, 0을 보낸 쪽이 더 줄여서 다시 부른다. 틀린 값은 보낸 그대로 보인다 — 글자 "5"를 5로
+    적으면 무엇을 고칠지 모른다."""
     every = Fake()
     got = await _door(mongo_rows=7, kafka_messages=7).call(_tools(mongo=every, kafka=every), action, {**params, "limit": limit}, "c")
-    assert got.error_code == "rejected_limit" and every.calls == []
+    assert got.error_code == "bad_request" and every.calls == [] and got.error == f"limit는 1 이상의 정수다 — {shown}" and "줄여" not in got.next_step
+
+
+@pytest.mark.parametrize("action,params", LIMITED)
+async def test_상한을_넘은_limit는_줄이라고_하고_나가지_않는다(action, params):
+    every = Fake()
+    got = await _door(mongo_rows=7, kafka_messages=7).call(_tools(mongo=every, kafka=every), action, {**params, "limit": 8}, "c")
+    assert got.error_code == "rejected_limit" and every.calls == [] and "상한 7" in got.error and "줄여" in got.next_step
 
 
 async def test_limit를_안_주면_상한값이_들어가고_준_값은_그대로_간다():
@@ -395,7 +407,7 @@ async def test_감사는_부를_때마다_한_번이고_거절도_남고_데이�
     assert [list(r) for r in records] == [["at", "caller", "tool", "site", "params", "code", "rows", "ms"]] * 6
     assert [(r["tool"], r["code"], r["rows"]) for r in records] == [
         ("redis.get", None, 1), ("mongo.find", None, 3), ("kafka.tail", None, 4), ("redis.get", None, 0), ("rest.query", "bad_request", None),
-        ("mongo.find", "rejected_limit", None)]
+        ("mongo.find", "bad_request", None)]
     assert records[0] | {"ms": 0} == {"at": T0.isoformat(), "caller": "누구", "tool": "redis.get", "site": "mx/gumi", "params": {"key": "k"}, "code": None,
                                       "rows": 1, "ms": 0}
     assert records[1]["params"]["limit"] == 200 and isinstance(records[0]["ms"], int) and "아주비밀" not in json.dumps(records, ensure_ascii=False)

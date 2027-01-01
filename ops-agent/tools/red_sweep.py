@@ -4760,7 +4760,7 @@ CASES += [
 # ── 1-3 — 도구의 문 ──
 _DT, _DR, _DC = "tests/toolkit/test_door.py::", "tests/domain/test_tool_result.py::", "tests/test_cli_tool.py::"
 D_, D_TR, D_GIT, D_MAIN = ROOT / "src/toolkit/door.py", ROOT / "src/domain/tool_result.py", ROOT / "src/infrastructure/git_reader.py", ROOT / "src/__main__.py"
-_D_LIMIT, _D_FILL = _DT + "test_limit가_1_이상_정수가_아니거나_상한을_넘으면_나가지_않고_거절한다", _DT + "test_limit를_안_주면_상한값이_들어가고_준_값은_그대로_간다"
+_D_LIMIT, _D_FILL = _DT + "test_limit가_1_이상의_정수가_아니면_틀린_요청이고_나가지_않는다", _DT + "test_limit를_안_주면_상한값이_들어가고_준_값은_그대로_간다"
 _D_SIX, _D_KAFKA, _D_CODE = _DT + "test_동시에_여섯을_불러도_사이트당_둘이고_다른_사이트는_따로다", _DT + "test_kafka는_사이트당_하나이고_사이트_자리_안에서다", _DT + "test_code는_사이트와_상관없이_프로세스에_둘이고_사이트_자리를_안_쓴다"
 _D_BUSY, _D_TIME, _D_WAIT = _DT + "test_차례가_안_오면_busy이고_읽지_않는다", _DT + "test_읽다가_끝나면_시간_초과이고_읽기를_취소하고_자리를_비운다", _DT + "test_전체_시간에_기다린_시간이_든다"
 _D_KSEC, _D_CLEAN, _D_QUIT = _DT + "test_kafka_읽기는_따로_짧고_차례를_기다린_시간은_안_든다", _DT + "test_정리가_긴_읽기는_답을_안_늦추고_자리는_정말_끝나야_빈다", _DT + "test_부른_쪽이_그만두면_읽기도_그만두고_감사는_남는다"
@@ -4768,6 +4768,7 @@ _D_BYTES, _D_OK = _DT + "test_결과의_JSON이_상한을_넘으면_거절하고
 _D_NAME, _D_ADDR, _D_NONE = _DT + "test_못_붙음과_시간_초과의_글에는_예외_이름만_남는다", _DT + "test_다른_실패의_글에서도_주소_꼴은_가린다", _DT + "test_코드가_없는_실패는_failed이고_파일과_줄은_안_가린다"
 _D_SAFE, _D_AUD, _D_MASK = _DT + "test_던지지_않는다", _DT + "test_감사는_부를_때마다_한_번이고_거절도_남고_데이터는_안_남는다", _DT + "test_감사는_비밀_이름의_인자를_가리고_문자열을_200자에서_자른다"
 _D_BROKEN, _D_ARGS, _D_OPEN = _DT + "test_감사가_실패해도_결과는_돌려주고_stderr에_한_줄이다", _DT + "test_모르는_인자와_모자란_인자와_객체가_아닌_것은_틀린_요청이다", _DT + "test_안_연_것은_나가지_않고_틀린_요청이다"
+_D_OVER = _DT + "test_상한을_넘은_limit는_줄이라고_하고_나가지_않는다"
 _D_17, _D_ALLK, _D_ROWS = _DT + "test_여는_것은_정확히_열일곱이고_전부_등재된_읽기다", _DT + "test_연_kafka_읽기는_전부_차례와_시간과_크기를_지킨다", _DT + "test_감사의_rows는_읽은_건수다"
 _DR_PAIR = _DR + "test_앞뒤가_안_맞는_답은_만들_수_없다"
 CASES += [
@@ -4787,8 +4788,11 @@ CASES += [
  ("없는 시스템을 안 가른다", D_, "if getattr(site_tools.adapters, system) is None:", "if False:", [_DT + "test_그_사이트에_없는_시스템은_틀린_요청이다"]),
  ("limit가 참·거짓이어도 통과한다", D_, "isinstance(limit, bool) or not isinstance(limit, int) or limit < 1", "not isinstance(limit, int) or limit < 1", [_D_LIMIT]),
  ("limit 0이 통과한다", D_, "not isinstance(limit, int) or limit < 1", "not isinstance(limit, int) or limit < 0", [_D_LIMIT]),
- ("limit의 틀린 꼴을 다른 코드로 답한다", D_, 'return "rejected_limit", f"limit는 1 이상의', 'return "bad_request", f"limit는 1 이상의', [_D_LIMIT]),
- ("문이 상한 넘는 limit를 안 막는다", D_, "if most is not None and limit > most:", "if False:", [_D_LIMIT]),
+ ("틀린 limit를 줄이라고 한다", D_, 'return "bad_request", f"limit는 1 이상의', 'return "rejected_limit", f"limit는 1 이상의', [_D_LIMIT]),
+ ("상한을 넘은 limit를 틀린 요청이라고 한다", D_, 'return "rejected_limit", f"limit={limit}은 상한', 'return "bad_request", f"limit={limit}은 상한', [_D_OVER]),
+ ("틀린 limit를 보낸 그대로 안 보인다", D_, "{_text(json.dumps(limit, ensure_ascii=False, default=str))}", "{_text(limit)}", [_D_LIMIT]),
+ ("상한을 넘은 소수를 줄이라고 한다", D_, "isinstance(limit, bool) or not isinstance(limit, int) or limit < 1", "isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit < 1", [_D_LIMIT]),
+ ("문이 상한 넘는 limit를 안 막는다", D_, "if most is not None and limit > most:", "if False:", [_D_OVER]),
  ("딱 상한인 limit도 막는다", D_, "if most is not None and limit > most:", "if most is not None and limit >= most:", [_D_FILL]),
  ("limit를 안 준 것을 그대로 넘긴다", D_, '{**params, "limit": most}', "params", [_D_FILL]),
  ("준 limit를 상한값으로 덮는다", D_, 'return params if most is None or "limit" in params else', "return params if most is None else", [_D_FILL]),
@@ -4862,7 +4866,7 @@ CASES += [
  ("다른 명령이 상한을 준다", D_MAIN, "clock=clock, seeds=seeds)\n        code, services, flow_graph = tools.code", "clock=clock, seeds=seeds, limits=None)\n        code, services, flow_graph = tools.code", ["tests/toolkit/test_assemble.py::test_상한은_도구_쪽만_준다"]),
 ]
 
-assert len(CASES) >= 2132, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+assert len(CASES) >= 2135, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

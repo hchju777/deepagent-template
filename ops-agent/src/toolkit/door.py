@@ -101,7 +101,8 @@ class ToolDoor:
         if "limit" in params:
             limit, most = params["limit"], self._most(action)
             if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-                return "rejected_limit", f"limit는 1 이상의 정수다 — {_text(limit)}"
+                # `rejected_limit`이 아니다 — 그 코드의 다음 할 일은 "줄여 다시"라서, 0을 보낸 쪽이 더 줄여서 또 부른다.
+                return "bad_request", f"limit는 1 이상의 정수다 — {_text(json.dumps(limit, ensure_ascii=False, default=str))}"
             # 어댑터도 같은 상한을 본다. 여기서도 보는 까닭: 상한 없이 연 사이트를 넘겨받으면 어댑터는 안 막는다.
             if most is not None and limit > most:
                 return "rejected_limit", f"limit={limit}은 상한 {most}({_LIMIT_FIELD[action]})을 넘는다"

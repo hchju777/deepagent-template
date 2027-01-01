@@ -2965,3 +2965,12 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - 감사의 `rows`: `tail`은 메시지 수, `group_offsets`·`offsets`는 파티션 수, `message_at`은 메시지가 없으면 0.
 - 지시 10번은 `324faf3`에 들어 있다: 상한을 줘도 되는 곳은 `toolkit/assemble.py`의 `open_site`와 `__main__.py`의 `cmd_tool` 함수뿐이고, `test_dead_settings`의 `ALLOWED`에서 여섯 칸을 지웠다.
 - 테스트 먼저(RED → GREEN). 스윕 +10(2132), 옛 줄을 가리키던 3개는 새 줄로. 문의 사례 89개는 전부 RED이고 문법 오류로 빨개진 것은 없다. 전체 2132개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
+
+#### 1-3a (01-01) ✅ — 틀린 `limit`과 넘은 `limit`을 가른다 (사람 요청 01-01)
+
+- 1 이상의 정수가 아닌 `limit`(0, 음수, 글자, 소수, `true`, `null`)는 `bad_request`, 상한을 넘은 정수는 전처럼 `rejected_limit`. 둘 다 대상에 안 나간다. 전에는 둘 다 `rejected_limit`이라 0을 보낸 쪽에도 "limit를 줄여
+  다시"라고 했다. 1-3 지시의 4번을 바꾼 것이다.
+- 상한보다 큰 소수(`1000.0`)도 `bad_request`다 — 줄여도 소수면 또 틀린다.
+- `error`는 틀린 값을 보낸 그대로 보인다(`"5"`, `true`, `null`). 글자 `"5"`를 `5`로 적으면 "1 이상의 정수다 — 5"가 되어 무엇을 고칠지 모른다.
+- `python -m src tool mongo.find`를 프로세스로 돌려 여섯 값은 `bad_request`, 201은 `rejected_limit`(둘 다 0ms), 200은 대상까지 나가는 것을 봤다.
+- 테스트 먼저(RED → GREEN). 스윕 +3(2135), 옛 시험을 가리키던 것은 새 시험으로. 문의 사례 92개는 전부 RED. 전체 2135개는 도는 중.
