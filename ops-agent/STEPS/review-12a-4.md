@@ -1861,3 +1861,15 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
 - **코드 확인**(01-01): 1-3의 4번("`limit`가 1 이상 정수가 아니면 `rejected_limit`")을 바꾸는 것이다. `bad_request`의 `next_step`은 "error가 말하는 것을 고쳐 다시 부른다 — 그대로는 같은 답이다"이고, `error`는 "limit는 1 이상의 정수다 — 0"이라
   둘이 맞는다. 어댑터의 범위 밖 `limit`도 1-2부터 `bad_request`라 문과 어댑터의 코드가 같아진다.
 - 방향: **1-3a**.
+
+### 사내 실행 — 도구의 문을 실제 사이트에서 (01-01, 사람)
+
+| 읽기 | status | error_code | complete | ms | rows | 결과에 접속 주소 |
+|---|---|---|---|---|---|---|
+| `redis.get` | ok | 없음 | true | 391 | 1 | 없음 |
+| `kafka.tail`(`limit` 안 줌) | ok | 없음 | false(끝에서 50건만) | 297 | 50 | 없음 |
+| `mongo.list_collections` | ok | 없음 | true | 891 | 22 | 없음 |
+
+- 진짜 브로커에서 메시지를 받는 것이 처음으로 확인됐다 — `limit`를 안 주면 문이 상한 50을 넣고, 50건이 왔다. 셋 다 1초 안이라 전체 50초·kafka 20초와는 멀다.
+- 안 돌린 것: 회신에 적었던 `kafka.list_topics`, 그리고 나머지 kafka 셋(`group_offsets`·`message_at`·`offsets`)과 `code.*`. 이 문을 거친 실제 사이트 결과는 아직 없다.
+- 남는 의문: `kafka.tail`은 50건이 차면 늘 `complete=false`이고, 그때 `next_step`은 "범위를 좁혀 다시 부른다"다. `tail`에는 좁힐 인자가 `limit`뿐이라 부른 쪽이 `limit`만 줄여 되풀이할 수 있다(1-3a와 같은 꼴). 사람에게 묻는다.

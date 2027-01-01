@@ -2974,3 +2974,4 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
 - `error`는 틀린 값을 보낸 그대로 보인다(`"5"`, `true`, `null`). 글자 `"5"`를 `5`로 적으면 "1 이상의 정수다 — 5"가 되어 무엇을 고칠지 모른다.
 - `python -m src tool mongo.find`를 프로세스로 돌려 여섯 값은 `bad_request`, 201은 `rejected_limit`(둘 다 0ms), 200은 대상까지 나가는 것을 봤다.
 - 테스트 먼저(RED → GREEN). 스윕 +3(2135), 옛 시험을 가리키던 것은 새 시험으로. 문의 사례 92개는 전부 RED. 전체 2135개는 도는 중.
+- 사내 실제 사이트(01-01): `redis.get` 391ms·1건, `kafka.tail` 297ms·50건(`complete=false`), `mongo.list_collections` 891ms·22건 — 셋 다 ok이고 결과에 접속 주소가 없다. 진짜 브로커에서 메시지를 받는 것도 이것으로 봤다.
