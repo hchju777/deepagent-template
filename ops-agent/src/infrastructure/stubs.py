@@ -303,8 +303,9 @@ class StubKafkaInspector(KafkaInspectorPort):
             len(json.dumps(caught[o]["value"], ensure_ascii=False, default=str).encode("utf-8")) for o in want), self._limits)
         if over:
             return ProbeResult.failed(over, source=source, clock=self._clock, error_code="rejected_limit")
-        return ProbeResult.succeeded({"topic": topic, "messages": [caught[o]["value"] for o in want]},
-                                     source=source, clock=self._clock)
+        # 진짜와 같은 판정 — 여기는 파티션이 하나라 `limit`를 채웠는지만 보면 된다.
+        return ProbeResult.succeeded({"topic": topic, "messages": [caught[o]["value"] for o in want]}, source=source, clock=self._clock,
+                                     truncated_reason=f"끝에서 {limit}건만" if len(want) >= limit else None)
 
     async def message_at(self, topic: str, partition: int, offset: int) -> ProbeResult:
         source = f"stub-kafka:message_at {topic}[{partition}]@{offset}"

@@ -4869,6 +4869,7 @@ CASES += [
 # ── 1-3b — 잘린 답의 다음 할 일, `tail`의 거짓 "다 봤다" ──
 _D_CUT = _DT + "test_잘린_답의_다음_할_일은_읽기마다_다르다"
 _KT = "tests/infrastructure/test_kafka_inspector.py::"
+_K_STUB = _KT + "test_가짜_tail도_진짜와_같은_자리에서_잘렸다고_한다"
 _K_LEFT, _K_OLD = _KT + "test_tail은_나눠_읽어_limit에_못_미쳐도_남은_것이_있으면_그렇다고_적는다", _KT + "test_tail이_전부터_적던_까닭은_그대로다"
 CASES += [
  ("잘린 답에 다 같은 말을 한다", D_, "_PARTIAL_OF.get(action, _PARTIAL)", "_PARTIAL", [_D_CUT]),
@@ -4883,10 +4884,13 @@ CASES += [
  ("limit를 채운 tail의 글이 바뀐다", KI, """                                  else f"끝에서 {limit}건만" if len(messages) >= limit
                                   else f"파티션마다 끝에서 {per_partition}건까지만" if left else None))""", """                                  else f"파티션마다 끝에서 {per_partition}건까지만" if left
                                   else f"끝에서 {limit}건만" if len(messages) >= limit else None))""", [_K_OLD]),
+ ("가짜 tail이 잘려도 다 봤다고 한다", L_ST, 'truncated_reason=f"끝에서 {limit}건만" if len(want) >= limit else None)', "truncated_reason=None)", [_K_STUB]),
+ ("가짜 tail은 딱 limit건이면 다 봤다고 한다", L_ST, 'f"끝에서 {limit}건만" if len(want) >= limit else', 'f"끝에서 {limit}건만" if len(want) > limit else', [_K_STUB]),
+ ("가짜 tail이 늘 잘렸다고 한다", L_ST, 'f"끝에서 {limit}건만" if len(want) >= limit else None', 'f"끝에서 {limit}건만"', [_K_STUB]),
  ("덜 온 tail의 글이 바뀐다", KI, '더 있을 수 있다" if short\n', '더 있을 수 있다" if short and not left\n', [_K_OLD]),
 ]
 
-assert len(CASES) >= 2146, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+assert len(CASES) >= 2149, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:

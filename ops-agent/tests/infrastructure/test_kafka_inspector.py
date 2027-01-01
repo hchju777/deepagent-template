@@ -145,6 +145,19 @@ async def test_tail이_전부터_적던_까닭은_그대로다(monkeypatch):
     assert got.envelope.truncated_reason == "끝에서 50건만"
 
 
+@pytest.mark.parametrize("held,why", [(0, None), (5, None), (29, None), (30, "끝에서 30건만"), (100, "끝에서 30건만")])
+async def test_가짜_tail도_진짜와_같은_자리에서_잘렸다고_한다(monkeypatch, held, why):
+    """가짜가 100건 중 끝 30건만 주고 "다 봤다"고 하면, 가짜로 본 조사와 도구는 잘린 답을 한 번도 못 겪는다."""
+    from src.infrastructure.stubs import StubKafkaInspector
+    real = await _inspector(monkeypatch, {0: held}, [0]).tail("t", limit=30)
+    seeded = await StubKafkaInspector({"t": [{"n": n} for n in range(held)]}, clock=lambda: T0).tail("t", limit=30)
+    # 재생 꼴 — 실제 begin/end와 뜬 메시지만. 앞쪽이 안 떠 있어도 끝 30건이 떠 있으면 같은 답이다.
+    replayed = await StubKafkaInspector({"t": {"begin": 0, "end": held, "messages": [{"offset": n, "value": n} for n in range(max(0, held - 30), held)]}},
+                                        clock=lambda: T0).tail("t", limit=30)
+    for got in (real, seeded, replayed):
+        assert len(got.data["messages"]) == min(held, 30) and (got.envelope.complete, got.envelope.truncated_reason) == (why is None, why)
+
+
 async def test_tail은_첫_배치가_비어도_멈추지_않는다(monkeypatch):
     """사내 측정 #3: 파티션 하나에 `--limit 300`이 0건(8초) — 새 컨슈머의 첫 fetch는 1초를 넘기기 쉬운데 빈 배치 한 번에 멈췄다."""
     inspector = _inspector(monkeypatch, {0: 100}, [0])
