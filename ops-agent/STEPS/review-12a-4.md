@@ -1873,3 +1873,29 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
 - 진짜 브로커에서 메시지를 받는 것이 처음으로 확인됐다 — `limit`를 안 주면 문이 상한 50을 넣고, 50건이 왔다. 셋 다 1초 안이라 전체 50초·kafka 20초와는 멀다.
 - 안 돌린 것: 회신에 적었던 `kafka.list_topics`, 그리고 나머지 kafka 셋(`group_offsets`·`message_at`·`offsets`)과 `code.*`. 이 문을 거친 실제 사이트 결과는 아직 없다.
 - 남는 의문: `kafka.tail`은 50건이 차면 늘 `complete=false`이고, 그때 `next_step`은 "범위를 좁혀 다시 부른다"다. `tail`에는 좁힐 인자가 `limit`뿐이라 부른 쪽이 `limit`만 줄여 되풀이할 수 있다(1-3a와 같은 꼴). 사람에게 묻는다.
+
+## 도구의 문 — 잘린 답의 다음 할 일과 `tail`의 거짓 "다 봤다" (01-01, 사람) → 1-3b
+
+- 둘째 질문의 답: 1-3a는 통과.
+  1. 바꾼다. `complete=false`일 때 `next_step`을 읽기마다 다르게.
+     - `kafka.tail`: 끝에서 일부만 봤다 — '없다'고 말할 수 없다. limit를 줄여도 앞은 안 나온다. 앞의 한 건은 kafka.offsets로 범위를 보고 kafka.message_at으로 읽는다.
+     - `redis.scan`: 전부가 아니다 — '없다'고 말할 수 없다. 개수에서 끊겼으면 pattern을 좁힌다. 다 못 훑었으면 좁혀도 같다 — 키 이름을 알면 redis.get으로 읽는다.
+  2. `code.trace`의 "code.read로 본다"는 **둔다**. 2단계에서 `code.read`를 열 때까지 도구 서버를 AI에 붙이지 않는다.
+  3. 사내 실행(실제 사이트 한 곳, 전부 `error_code` 없음·`complete` true·접속 주소 없음):
+
+     | 읽기 | ms | rows |
+     |---|---|---|
+     | `kafka.list_topics` | 656 | 187 |
+     | `kafka.offsets` | 375 | 1 |
+     | `kafka.message_at` | 985 | 1 |
+     | `kafka.group_offsets` | 469 | 1 |
+     | `code.services` | 0 | 10 |
+
+     `code.flow`는 `failed`, 0ms — 그 PC의 `output_dir` 자리에 그래프가 없었다. 있는 그래프를 가리키면 ok, rows 1.
+  4. 새로 고칠 것: `kafka_inspector._tail`이 일부만 읽고 `complete=true`라고 한다. 파티션 3개에 1만 건씩, `limit` 50이면 16건씩 48건만 읽는데 50보다 적어 "다 읽었다"가 된다. `limit`를 못 채웠어도
+     (끝 − 시작) > `per_partition`인 파티션이 하나라도 있으면 `truncated_reason` = "파티션마다 끝에서 N건까지만". 지금 `complete=false`인 답과 그 글은 그대로 둔다. 조사가 쓰는 `tail`에도 적용한다.
+- 완료 기준(`limit` 50): 1만 건씩 3개·6개는 false / 1만 건과 3건은 false / 5건씩 3개는 true / `tail`·`scan`의 `next_step` 시험.
+- **코드 확인**(01-01):
+  - 조사·걷기·`peek`·도구가 모두 같은 `_tail`을 쓴다. 한 곳만 고치면 된다.
+  - 가짜 데이터(`stubs.py`)의 `tail`도 같은 꼴이다: 뜬 것이 `limit`보다 많아도 `complete=true`다(파티션은 하나). 요청에 없고 재생 판의 출력이 바뀔 수 있어, 얼마나 바뀌는지 재서 사람에게 묻는다.
+- 방향: **1-3b**.
