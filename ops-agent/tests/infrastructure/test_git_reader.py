@@ -7,8 +7,10 @@
 
 git이 없는 환경에서는 건너뛴다. **조용히는 아니다** — skip 사유가 찍힌다.
 """
+import asyncio
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -502,3 +504,26 @@ async def test_snapshot은_내용이_같은_두_파일을_둘_다_준다(repo, c
     got = await _reader_at(root, clock).snapshot("dt-core", "main")
     assert got.status == "ok", got.error
     assert got.data["twin_a.py"] == got.data["twin_b.py"] == "def same():\n    pass\n"
+
+
+@pytest.mark.parametrize("how", ["취소", "시간 초과"])
+async def test_그만_기다리면_git도_죽는다(reader, monkeypatch, how):
+    """안 죽이면 도구의 "코드 읽기는 프로세스에 둘"이 거짓이 된다 — 답은 끝났는데 git은 돈다."""
+    made, real = [], asyncio.create_subprocess_exec
+
+    async def slow(*cmd, **kwargs):
+        made.append(await real(sys.executable, "-c", "import time; time.sleep(60)", **kwargs))
+        return made[0]
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow)
+    reading = asyncio.ensure_future(reader._git_bytes("dt-core", ["log"], source="s", timeout=0.3 if how == "시간 초과" else 60))
+    if how == "취소":
+        for _ in range(500):
+            if made:
+                break
+            await asyncio.sleep(0.01)
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+    else:
+        assert (await reading).status == "error"
+    assert await asyncio.wait_for(made[0].wait(), 5) != 0

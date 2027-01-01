@@ -2930,3 +2930,24 @@ inconclusive(low): 입구 노드가 후보 29개 읽기를 전부 증거로 실�
   - 진짜 aiokafka: 인자를 받는 것, 접속 거부, 답 없는 소켓(2초 상한이면 2.0초에 `site_timeout`)까지. **진짜 브로커에서 메시지를 받는 것은 못 봤다** — 바이트 상한은 가짜 컨슈머로만 봤다.
 - `limits`를 안 주는 쪽은 1-1의 기준선과 같다: `report aggregate`는 바이트까지, `report render`·걷기 35번·조사 3번은 시각만 빼고.
 - 테스트 먼저(RED → GREEN). 스윕 +73(2043), 옛 줄을 가리키던 14개는 새 줄로 — 전체 2043개 RED. 스트리밍 사례 4개는 원래 실패하는 시험 2개에 걸려 있어 증명이 아니다.
+
+#### 1-3 (01-01) ✅ — 도구의 문 (사람 요청 01-01)
+
+- 바깥의 에이전트가 대상을 읽는 길 하나. 요청·코드 확인·정한 것은 [review-12a-4.md](review-12a-4.md).
+- `src/toolkit/door.py`의 `ToolDoor(limits, clock, audit).call(site_tools, action, params, caller)` → `src/domain/tool_result.py`의 `ToolResult`. 읽기는 `run_action`이 하고 문은 그 앞뒤만 본다. 던지지 않는다
+  (부른 쪽이 그만둔 `CancelledError`만 그대로 올린다). **문은 프로세스에 하나다** — 자리가 문에 있어, 둘을 만들면 사이트당 둘이 넷이 된다.
+- 여는 것은 상수 `OPEN` 하나: 요청에 적힌 여섯 + `kafka.tail` + `code.*` 아홉. **뒤의 둘은 요청의 3번 목록에는 없다** — 1·4·5·6번이 둘의 동작을 정하고 있어 빠진 것으로 읽었다. 사람의 확인을 기다린다.
+- 자리: 사이트마다 (kafka 차례, 사이트 자리), 프로세스에 code 자리. kafka는 차례 → 자리 순서로 잡는다. 시간이 다 되면 답은 바로 주고 자리는 취소된 읽기가 정말 끝날 때 빈다 — 그사이 부르면 `busy`일 수 있다.
+- 나가는 글: `source`는 action과 인자. `site_unreachable`·`site_timeout`은 예외 이름만, 나머지 코드는 주소 꼴(URL, `호스트:포트`, `('호스트', 포트)`, IPv4)을 `<주소>`로. 코드 읽기의 글은 안 가린다(`파일:줄`이 같은 꼴이다).
+- `data`는 크기를 잰 JSON을 도로 푼 것이다 — 날짜·튜플·NaN·짝 없는 서로게이트가 남으면 서버가 적을 때 잰 것과 달라지거나 터진다.
+- 감사: 비밀 이름은 `filter` 안쪽까지 가리고, 객체가 아닌 `params`는 내용을 안 적는다(이름으로 가릴 수 없다). 여덟 겹보다 깊으면 `…`.
+- `git_reader`: 기다리기를 그만두면(시간 초과·취소) git 프로세스를 죽인다. 전에는 답이 끝나도 git이 돌았다 — 걷기·조사가 쓰는 같은 함수지만, 달라지는 것은 시간 초과 뒤뿐이다.
+- CLI `tool`: `peek`와 달리 상한·거절·감사를 다 거친다. JSON이 아닌 `--params`도 문이 거절하고 감사에 남는다. 감사의 `at`은 재생에서도 지금이다.
+- 1-2의 시험 둘: 상한을 주는 곳은 `toolkit/assemble.py`의 `open_site`와 `__main__.py`의 `cmd_tool` 함수 둘뿐이고, `test_dead_settings`의 여섯 칸을 지웠다.
+- 실제 소비자 확인:
+  - 임시로 띄운 진짜 redis-server: 여섯을 한꺼번에 불러도 접속 2개. 서버를 멈추면(`CLIENT PAUSE`) 먼저 간 둘은 `site_timeout`, 나머지 넷은 `busy`, 풀리면 바로 다시 읽힌다.
+  - 답 없는 소켓에 진짜 aiokafka·pymongo·redis-py: kafka 1초 상한이면 1.0초, 나머지 3초 상한이면 3.0초에 `site_timeout`이고 연 소켓은 다 닫혔다. 원·프록시가 둘 다 죽은 주소여도 결과에 주소가 없다.
+  - `python -m src tool`을 프로세스로: stdout은 JSON 하나, 감사 한 줄은 stderr, 실패면 종료 코드 1. aiokafka는 접속 실패를 stderr에 스스로 한 줄 적는다(거기엔 주소가 있다).
+  - 무작위로 취소하고 시간을 넘긴 60판(40부름씩) 뒤에 자리가 전부 돌아왔다. 진짜 Kafka 브로커에서 메시지를 받는 것은 여전히 못 봤다.
+- `src/application`·`patrol`·`report`는 안 고쳤다. `report aggregate`는 바이트까지, `report render`·걷기·조사의 출력 56개는 시각만 빼고 기준선과 같다.
+- 테스트 먼저(RED → GREEN). 스윕 +79(2122): 새 사례는 전부 RED이고 문법 오류로 빨개진 것은 없다. 전체 2122개는 도는 중.

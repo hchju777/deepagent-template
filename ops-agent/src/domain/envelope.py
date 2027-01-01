@@ -38,6 +38,7 @@ ErrorCode = Literal[
     "bad_request",           # 요청이 틀렸다 — 그대로 다시 불러도 같다
     "rejected_limit",        # 상한을 넘어 우리가 거절했다 — 좁혀서 다시
     "not_recorded",          # 재생 스냅샷에 안 떠 있다 — 대상에 없다는 뜻이 아니다
+    "busy",                  # 차례가 안 와서 읽지 못했다 — 도구의 문(`toolkit/door.py`)만 낸다
     "failed",                # 그 밖
 ]
 

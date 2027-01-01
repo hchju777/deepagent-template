@@ -98,6 +98,7 @@ class RealCodeReader(CodeReaderPort):
                 f"{root}에 .git이 없다 — 작업 트리만 복사되면 커밋을 지정해 읽을 수 없다. "
                 f"`code status`를 보라",
                 source=source, clock=self._clock)
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 "git", "-C", str(root / inside if inside else root), *args,
@@ -112,6 +113,13 @@ class RealCodeReader(CodeReaderPort):
         except Exception as exc:                                    # noqa: BLE001
             return ProbeResult.failed(f"{type(exc).__name__}: {exc}", source=source,
                                       clock=self._clock)
+        finally:
+            # 시간 초과나 취소로 그만 기다릴 때 — 안 죽이면 답은 끝났는데 git은 계속 돈다.
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:                         # 그사이 끝났다
+                    pass
         if proc.returncode not in (0, 1):      # grep은 결과 없음이 1이다
             return ProbeResult.failed(
                 (err or b"").decode("utf-8", "replace").strip()

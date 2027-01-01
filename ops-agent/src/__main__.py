@@ -14,6 +14,7 @@
     python -m src peek mongo  --collection oee --filter '{"line":"L3"}' --limit 5
     python -m src peek kafka  --topic topic1 --limit 5
     python -m src peek rest   --entry oee_summary --params '{"line":"L3"}'
+    python -m src tool redis.get --params '{"key":"oee:L3"}'   도구 서버가 줄 답 그대로(상한·거절·감사까지)
     python -m src llm describe          무엇에 붙어 있는지(호출은 안 한다)
     python -m src llm ask "질문"         한 번 묻고 한 번 받는다
     python -m src llm check             간단한 질문 묶음 — 붙는가·한국어·JSON
@@ -483,6 +484,32 @@ async def _dispatch(adapters, site, args) -> list:
 def cmd_peek(args, env) -> int:
     site, _ = _resolve_site(args.config_root, args, env)
     return _run(_peek(site, args, _clock(args, env)))
+
+
+def cmd_tool(args, env) -> int:
+    """도구 하나를 부른다 — 바깥의 에이전트가 받을 답 그대로다. `peek`는 사람이 보는 것이라 상한도 감사도 없다."""
+    from src.toolkit.door import ToolDoor
+
+    site, _ = _resolve_site(args.config_root, args, env)
+    limits = load_app_config(args.config_root, env=env).tools
+    seeds = json.loads(Path(args.stub_seeds).read_text(encoding="utf-8")) if args.stub_seeds else None
+    try:
+        params = json.loads(args.params)
+    except (ValueError, RecursionError):
+        params = args.params                                       # JSON이 아니면 그대로 넘긴다 — 거절도 문이 JSON으로 답하고 감사에 남긴다
+    door = ToolDoor(limits, _wall_clock(args, env), lambda record: print(json.dumps(record, ensure_ascii=False), file=sys.stderr))
+
+    async def go():
+        tools = open_site(site, knowledge_root=_knowledge_root(args), graph_dir=_graph_dir(args, env, site.site.gbm), clock=_clock(args, env), seeds=seeds,
+                          limits=limits)
+        try:
+            return await door.call(tools, args.action, params, caller="cli")
+        finally:
+            await tools.close()
+
+    result = _run(go())
+    _out(result.model_dump(mode="json"))
+    return 0 if result.status == "ok" else 1
 
 
 # ── llm ──────────────────────────────────────────────────────────────
@@ -3116,6 +3143,13 @@ def build_parser() -> argparse.ArgumentParser:
     schedule.add_argument("--max-runs", type=int, default=None,
                           help="이 횟수만 돌고 끝낸다(확인용)")
     schedule.set_defaults(run=cmd_schedule)
+
+    tool = sub.add_parser("tool", help="도구 서버가 줄 답을 그대로 본다 — 결과는 stdout에 JSON, 감사 줄은 stderr")
+    tool.add_argument("action", help="redis.get, mongo.find, kafka.tail, code.grep … (안 여는 이름을 대면 여는 목록을 말한다)")
+    tool.add_argument("--params", default="{}", help="인자 JSON 객체 — 예: '{\"key\": \"oee:L3\"}'")
+    tool.add_argument("--stub-seeds", help="이 파일이 있으면 실접속 대신 가짜 데이터를 쓴다")
+    _add_site_options(tool, sub=True)
+    tool.set_defaults(run=cmd_tool)
 
     peek = sub.add_parser("peek", help="데이터를 하나 꺼내 본다")
     peek.set_defaults(run=cmd_peek)

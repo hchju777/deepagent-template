@@ -40,10 +40,6 @@ ALLOWED: dict[str, str] = {
     # 한다(`test_schema_site.test_접속_코드는_dev_url을_읽지_않는다`가 지킨다). "읽는 곳이 없는 칸"이지만 조용히 거짓말하는 칸이 아니다 — 안 읽는 것이 계약이다.
     "RedisConfig.dev_url": "운영 주소 기록용 — 접속은 url만, 읽는 곳이 없어야 한다",
     "MongoConfig.dev_url": "운영 주소 기록용 — 접속은 url만, 읽는 곳이 없어야 한다",
-    # 도구 서버가 읽을 칸(1-2) — 어댑터 하나가 아니라 부름 하나·사이트 하나를 보는 상한이라 서버가 쥔다. 서버가 읽기 시작하면 아래 시험이 여기서 지우라고 한다.
-    **{name: "도구 서버가 읽는다 — 아직 없다" for name in (
-        "AppConfig.tools", "ToolLimits.call_seconds", "ToolLimits.result_bytes", "ToolLimits.per_site", "ToolLimits.kafka_per_site",
-        "ToolLimits.code_parallel")},
 }
 
 

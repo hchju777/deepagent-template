@@ -170,7 +170,12 @@ python -m src peek mongo --collections          # 이 DB에 무슨 컬렉션이 
 python -m src peek kafka --topics               # 이 브로커에 무슨 토픽이 있나
 python -m src peek kafka --lag
 python -m src peek rest --entry summary_badge --params '{"line_code":"P222"}'
+python -m src tool redis.get --params '{"key":"oee:L3"}'      # 도구 서버가 줄 답 그대로
 ```
+
+`peek`는 사람이 보는 것이라 상한이 없다. `tool`은 바깥의 에이전트가 받을 답을 그대로 보여 준다 — 여는 읽기만 되고, 상한(app.json의 `tools`)을 넘으면 거절하고,
+접속 주소를 안 싣는다. 결과는 stdout에 JSON 하나, 감사 한 줄은 stderr, 실패면 종료 코드 1이다. PowerShell 5.1은 안쪽 큰따옴표를 지우므로
+`--params '{\"key\":\"oee:L3\"}'`로 적는다.
 
 `--collections`·`--topics`는 **이름을 모르고도 찾기 위한 것**이다. 이게 없으면
 `--collection`을 부르려면 이름을 미리 알아야 하고, 그러면 조사는 우리가 적어 준 곳만

@@ -87,7 +87,9 @@ def test_상한은_도구_쪽만_준다():
     """순찰·조사·리포트가 상한을 주면 리포트의 표본 12만 건이 거절되고, 걷기가 읽던 큰 키를 못 읽는다."""
     from pathlib import Path
     src = Path(__file__).resolve().parents[2] / "src"
-    giving = {path.relative_to(src).parts[0] for path in src.rglob("*.py") for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+    giving = {f"{path.relative_to(src).as_posix()}:{getattr(top, 'name', '')}" for path in src.rglob("*.py")
+              for top in ast.parse(path.read_text(encoding="utf-8")).body for node in ast.walk(top)
               if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("open_site", "build_adapters")
               and "limits" in {k.arg for k in node.keywords}}
-    assert giving == {"toolkit"}
+    # `__main__`에는 순찰·조사·리포트의 명령도 있다 — 파일이 아니라 `tool` 명령의 함수 하나만 허용한다.
+    assert giving == {"toolkit/assemble.py:open_site", "__main__.py:cmd_tool"}

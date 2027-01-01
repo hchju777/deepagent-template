@@ -4752,12 +4752,106 @@ CASES += [
  ("상한이 가짜 mongo에 안 간다", FCT, 'seeds.get("mongo"), clock=clock, snapshot=snapshot, limits=limits)', 'seeds.get("mongo"), clock=clock, snapshot=snapshot)', [_LIM_F + "test_도구_상한은_읽는_셋에_가고_안_주면_없다"]),
  ("연 사이트에 상한이 안 간다", TK, "code=code, limits=limits), code=code,", "code=code), code=code,", ["tests/toolkit/test_assemble.py::test_상한은_준_것이_어댑터까지_가고_안_주면_없다"]),
  ("리포트가 상한을 준다", ROOT / "src/report/collect.py", "build_adapters(config, clock=clock, seeds=seeds)", "build_adapters(config, clock=clock, seeds=seeds, limits=None)", ["tests/toolkit/test_assemble.py::test_상한은_도구_쪽만_준다"]),
- ("읽기 시작한 칸이 허용 목록에 남는다", L_MG, "limits.mongo_seconds", "limits.call_seconds", ["tests/config/test_dead_settings.py::test_허용_목록의_칸은_아직_안_읽힌다"]),
+ ("읽기 시작한 칸이 허용 목록에 남는다", L_MG, "limits.mongo_seconds", "limits.dev_url", ["tests/config/test_dead_settings.py::test_허용_목록의_칸은_아직_안_읽힌다"]),
  ("실수로 적은 건수가 상한을 비켜 간다", L_KF, "not isinstance(limit, (int, float))", "not isinstance(limit, int)", [_KF_N]),
  ("안 먹는 mongo 줄 수를 받아들인다", L_TL, "Field(default=200, ge=1, le=MAX_FIND_LIMIT)", "Field(default=200, ge=1)", [_LIM_T + "test_mongo_줄_수는_읽기_자체의_최대치를_못_넘는다"]),
 ]
 
-assert len(CASES) >= 2043, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
+# ── 1-3 — 도구의 문 ──
+_DT, _DR, _DC = "tests/toolkit/test_door.py::", "tests/domain/test_tool_result.py::", "tests/test_cli_tool.py::"
+D_, D_TR, D_GIT, D_MAIN = ROOT / "src/toolkit/door.py", ROOT / "src/domain/tool_result.py", ROOT / "src/infrastructure/git_reader.py", ROOT / "src/__main__.py"
+_D_LIMIT, _D_FILL = _DT + "test_limit가_1_이상_정수가_아니거나_상한을_넘으면_나가지_않고_거절한다", _DT + "test_limit를_안_주면_상한값이_들어가고_준_값은_그대로_간다"
+_D_SIX, _D_KAFKA, _D_CODE = _DT + "test_동시에_여섯을_불러도_사이트당_둘이고_다른_사이트는_따로다", _DT + "test_kafka는_사이트당_하나이고_사이트_자리_안에서다", _DT + "test_code는_사이트와_상관없이_프로세스에_둘이고_사이트_자리를_안_쓴다"
+_D_BUSY, _D_TIME, _D_WAIT = _DT + "test_차례가_안_오면_busy이고_읽지_않는다", _DT + "test_읽다가_끝나면_시간_초과이고_읽기를_취소하고_자리를_비운다", _DT + "test_전체_시간에_기다린_시간이_든다"
+_D_KSEC, _D_CLEAN, _D_QUIT = _DT + "test_kafka_읽기는_따로_짧고_차례를_기다린_시간은_안_든다", _DT + "test_정리가_긴_읽기는_답을_안_늦추고_자리는_정말_끝나야_빈다", _DT + "test_부른_쪽이_그만두면_읽기도_그만두고_감사는_남는다"
+_D_BYTES, _D_OK = _DT + "test_결과의_JSON이_상한을_넘으면_거절하고_딱_상한은_통과한다", _DT + "test_성공은_데이터와_관측_시각과_잘림을_싣고_source에_주소가_없다"
+_D_NAME, _D_ADDR, _D_NONE = _DT + "test_못_붙음과_시간_초과의_글에는_예외_이름만_남는다", _DT + "test_다른_실패의_글에서도_주소_꼴은_가린다", _DT + "test_코드가_없는_실패는_failed이고_파일과_줄은_안_가린다"
+_D_SAFE, _D_AUD, _D_MASK = _DT + "test_던지지_않는다", _DT + "test_감사는_부를_때마다_한_번이고_거절도_남고_데이터는_안_남는다", _DT + "test_감사는_비밀_이름의_인자를_가리고_문자열을_200자에서_자른다"
+_D_BROKEN, _D_ARGS, _D_OPEN = _DT + "test_감사가_실패해도_결과는_돌려주고_stderr에_한_줄이다", _DT + "test_모르는_인자와_모자란_인자와_객체가_아닌_것은_틀린_요청이다", _DT + "test_안_연_것은_나가지_않고_틀린_요청이다"
+_DR_PAIR = _DR + "test_앞뒤가_안_맞는_답은_만들_수_없다"
+CASES += [
+ ("등재된 읽기를 전부 연다", D_, "if not isinstance(action, str) or action not in OPEN:", "if not isinstance(action, str) or action not in ACTIONS:", [_D_OPEN]),
+ ("여는 목록에 rest가 슬쩍 든다", D_, '    "kafka.tail",\n', '    "kafka.tail", "rest.query",\n', [_DT + "test_여는_것은_적어_둔_것뿐이고_전부_등재된_읽기다"]),
+ ("글자가 아닌 action에 던진다", D_, "if not isinstance(action, str) or action not in OPEN:", "if action not in OPEN:", [_D_OPEN]),
+ ("객체가 아닌 params를 그대로 쓴다", D_, "        if not isinstance(params, dict):\n            return \"bad_request\"", "        if False:\n            return \"bad_request\"", [_D_ARGS]),
+ ("모르는 인자를 그냥 넘긴다", D_, "        if problem is not None:\n", "        if False:\n", [_D_ARGS]),
+ ("없는 시스템을 안 가른다", D_, "if getattr(site_tools.adapters, system) is None:", "if False:", [_DT + "test_그_사이트에_없는_시스템은_틀린_요청이다"]),
+ ("limit가 참·거짓이어도 통과한다", D_, "isinstance(limit, bool) or not isinstance(limit, int) or limit < 1", "not isinstance(limit, int) or limit < 1", [_D_LIMIT]),
+ ("limit 0이 통과한다", D_, "not isinstance(limit, int) or limit < 1", "not isinstance(limit, int) or limit < 0", [_D_LIMIT]),
+ ("limit의 틀린 꼴을 다른 코드로 답한다", D_, 'return "rejected_limit", f"limit는 1 이상의', 'return "bad_request", f"limit는 1 이상의', [_D_LIMIT]),
+ ("문이 상한 넘는 limit를 안 막는다", D_, "if most is not None and limit > most:", "if False:", [_D_LIMIT]),
+ ("딱 상한인 limit도 막는다", D_, "if most is not None and limit > most:", "if most is not None and limit >= most:", [_D_FILL]),
+ ("limit를 안 준 것을 그대로 넘긴다", D_, '{**params, "limit": most}', "params", [_D_FILL]),
+ ("준 limit를 상한값으로 덮는다", D_, 'return params if most is None or "limit" in params else', "return params if most is None else", [_D_FILL]),
+ ("부른 쪽의 params를 고친다", D_, 'return params if most is None or "limit" in params else {**params, "limit": most}', 'params.update({"limit": most} if most is not None and "limit" not in params else {})\n        return params', [_D_FILL]),
+ ("사이트 자리를 안 센다", D_, 'return (kafka, seat) if action.startswith("kafka.") else (seat,)', 'return (kafka,) if action.startswith("kafka.") else ()', [_D_SIX]),
+ ("사이트들이 자리를 나눠 쓴다", D_, "        if site not in self._seats:\n", "        site = \"\"\n        if site not in self._seats:\n", [_D_SIX]),
+ ("kafka 차례를 안 센다", D_, 'return (kafka, seat) if action.startswith("kafka.") else (seat,)', "return (seat,)", [_D_KAFKA]),
+ ("사이트 자리를 먼저 잡는다", D_, "return (kafka, seat) if", "return (seat, kafka) if", [_D_KAFKA]),
+ ("kafka가 사이트 자리를 안 쓴다", D_, "return (kafka, seat) if", "return (kafka,) if", [_D_KAFKA]),
+ ("코드 읽기가 사이트 자리를 쓴다", D_, '        if action.startswith("code."):\n            return (self._code,)', '        if False:\n            return (self._code,)', [_D_CODE]),
+ ("코드 읽기를 안 센다", D_, "            return (self._code,)", "            return ()", [_D_CODE]),
+ ("차례가 안 온 것을 시간 초과라고 한다", D_, 'self._error("busy", ', 'self._error("site_timeout", ', [_D_BUSY]),
+ ("차례를 끝없이 기다린다", D_, "timeout=seconds, return_when=asyncio.FIRST_COMPLETED", "timeout=seconds + 2, return_when=asyncio.FIRST_COMPLETED", [_D_WAIT, _DT + "test_정리가_긴_읽기는_답을_안_늦추고_자리는_정말_끝나야_빈다"]),
+ ("기다린 시간을 전체에 안 넣는다", D_, "left = max(0.0, deadline - loop.time())", "left = seconds", [_D_WAIT]),
+ ("시간이 지난 읽기를 취소하지 않는다", D_, "            task.cancel()                                          # 끝났으면 아무 일도 없다", "            pass", [_D_TIME]),
+ ("kafka 읽기를 따로 안 끊는다", D_, 'if action.startswith("kafka.") and self._limits.kafka_seconds < left:', "if False:", [_D_KSEC]),
+ ("모든 읽기에 kafka의 시간을 건다", D_, 'if action.startswith("kafka.") and self._limits.kafka_seconds < left:', "if self._limits.kafka_seconds < left:", [_D_KSEC]),
+ ("취소한 읽기의 정리를 기다려 답한다", D_, "            await asyncio.wait({task}, timeout=left)\n", "            try:\n                await asyncio.wait_for(task, left)\n            except asyncio.TimeoutError:\n                return self._error(\"site_timeout\", f\"{seconds:g}초({which})\", site=site, source=source)\n", [_D_CLEAN]),
+ ("정리가 안 끝났는데 자리를 비운다", D_, "            turn.set_result(None)\n            return await run_action(site_tools.adapters, action, params, clock=self._clock)", "            turn.set_result(None)\n        return await run_action(site_tools.adapters, action, params, clock=self._clock)", [_D_CLEAN]),
+ ("안에서 취소된 읽기를 그대로 올린다", D_, "            if task.cancelled():  ", "            if False:  ", [_D_SAFE]),
+ ("그만둔 부름의 감사가 없다", D_, "            self._record(caller=caller, action=action, site=site, params=params, result=result,", "            result is None or self._record(caller=caller, action=action, site=site, params=params, result=result,", [_D_QUIT]),
+ ("결과 크기를 글자로 잰다", D_, "size, most = len(raw),", 'size, most = len(raw.decode("utf-8")),', [_D_BYTES]),
+ ("못 적는 글자를 그대로 싣는다", D_, 'default=str).encode("utf-8", "replace")', 'default=str).encode("utf-8", "surrogatepass")', [_D_OK]),
+ ("데이터의 모양이 다르면 감사가 빠진다", D_, 'if action == "kafka.tail" and isinstance(data, dict) and isinstance(data.get("messages"), list):', 'if action == "kafka.tail":', [_DT + "test_데이터의_모양이_달라도_감사는_안_빠진다"]),
+ ("딱 상한인 결과도 거절한다", D_, "        if size > most:\n", "        if size >= most:\n", [_D_BYTES]),
+ ("큰 결과를 그대로 준다", D_, "        if size > most:\n", "        if False:\n", [_D_BYTES]),
+ ("어댑터의 source를 내보낸다", D_, 'return ToolResult(status="ok", site=site, source=source,', 'return ToolResult(status="ok", site=site, source=got.source,', [_D_OK]),
+ ("실패에 어댑터의 source를 싣는다", D_, "self._error(code, _public(got.error, code, action), site=site, source=source,", "self._error(code, _public(got.error, code, action), site=site, source=got.source,", [_D_NAME]),
+ ("잘린 답을 다 봤다고 한다", D_, "complete=seen.complete, truncated_reason=seen.truncated_reason,", "complete=True,", [_D_OK]),
+ ("잘린 답에 다음 할 일을 안 적는다", D_, "next_step=None if seen.complete else _PARTIAL", "next_step=None", [_D_OK]),
+ ("관측 시각을 지금으로 적는다", D_, "source=source, observed_at=seen.observed_at, complete=", "source=source, observed_at=self._clock(), complete=", [_D_OK]),
+ ("잰 글이 아닌 원본을 싣는다", D_, "data=json.loads(raw, parse_constant=str)", "data=got.data", [_D_OK]),
+ ("NaN을 그대로 싣는다", D_, "json.loads(raw, parse_constant=str)", "json.loads(raw)", [_D_SAFE]),
+ ("못 붙은 글을 그대로 내보낸다", D_, "    if code in _NO_ADDRESS:\n", "    if False:\n", [_D_NAME]),
+ ("시간 초과의 글을 그대로 내보낸다", D_, ', "site_timeout": "제때 안 끝났다"}', "}", [_D_NAME]),
+ ("프록시 쪽 예외 이름을 안 남긴다", D_, 'r"(?:^|원 |프록시 )([A-Za-z_]', 'r"(?:^|원 )([A-Za-z_]', [_D_NAME]),
+ ("다른 실패의 글에서 주소를 안 가린다", D_, '_ADDRESS.sub("<주소>", error) ', "error ", [_D_ADDR]),
+ ("괄호에 든 호스트를 안 가린다", D_, r"""\('[^']*', ?\d+[^)]*\)|""", "", [_D_ADDR]),
+ ("코드 읽기의 파일·줄을 주소로 가린다", D_, 'return error if action.startswith("code.") else', "return", [_D_NONE]),
+ ("코드 없는 실패에서 던진다", D_, 'code = got.error_code or "failed"', "code = got.error_code", [_D_NONE]),
+ ("던진 예외의 글을 내보낸다", D_, 'f"도구가 던졌다 — {type(exc).__name__}", site=site, source=_text(action))', 'f"도구가 던졌다 — {exc!r}", site=site, source=None)', [_D_SAFE]),
+ ("거절은 감사에 안 남긴다", D_, "            self._record(caller=caller, action=action, site=site, params=params, result=result,", "            result.error_code == \"bad_request\" or self._record(caller=caller, action=action, site=site, params=params, result=result,", [_D_AUD]),
+ ("감사에 데이터를 넣는다", D_, '"rows": _rows(action, result.data) if', '"rows": result.data if', [_D_AUD]),
+ ("kafka의 건수를 하나로 센다", D_, '        data = data["messages"]\n', "        pass\n", [_D_AUD]),
+ ("실패를 0건으로 적는다", D_, 'result.status == "ok" else None, "ms": ms})', 'result.status == "ok" else 0, "ms": ms})', [_D_AUD]),
+ ("감사에 넣은 상한값을 안 적는다", D_, "                params = self._with_limit(action, params)\n                result = await self._read(site_tools, action, params, site=site)", "                result = await self._read(site_tools, action, self._with_limit(action, params), site=site)", [_D_AUD]),
+ ("비밀 이름을 대소문자대로만 본다", D_, 'r"pass|secret|token|credential|pwd", re.IGNORECASE', 'r"pass|secret|token|credential|pwd"', [_D_MASK]),
+ ("pwd를 비밀로 안 본다", D_, "|credential|pwd", "|credential", [_D_MASK]),
+ ("인자의 안쪽은 안 가린다", D_, "_masked(v, depth + 1) for k, v in value.items()", "v for k, v in value.items()", [_D_MASK]),
+ ("목록 안의 비밀을 안 가린다", D_, "        return [_masked(v, depth + 1) for v in value]", "        return list(value)", [_D_MASK]),
+ ("긴 글을 다 적는다", D_, "return str(value)[:_MAX_TEXT]", "return str(value)", [_D_MASK]),
+ ("깊은 인자를 끝까지 따라간다", D_, "and depth >= _MAX_DEPTH", "and False", [_D_MASK]),
+ ("객체가 아닌 params의 내용을 적는다", D_, '_masked(params) if isinstance(params, dict) else "(객체가 아니다)"', "_masked(params)", [_D_MASK]),
+ ("감사가 막히면 결과를 못 받는다", D_, "        except Exception as exc:                                   # noqa: BLE001 — 감사가 막혀도", "        except ValueError as exc:                                  # noqa: BLE001 — 감사가 막혀도", [_D_BROKEN]),
+ ("감사 실패를 말하지 않는다", D_, "                print(f\"감사 기록 실패", "                str(f\"감사 기록 실패", [_D_BROKEN]),
+ ("busy에 다음 할 일이 없다", D_, '    "busy": "읽지 못했다 — 잠시 뒤 같은 인자로 다시 부른다",\n', "", [_DT + "test_다음에_할_일이_코드마다_있다"]),
+ ("busy가 코드에 없다", L_EV, '    "busy",   ', "    # ", [_DR + "test_맞는_답"]),
+ ("실패에 코드가 없어도 된다", D_TR, "not (self.error and self.error_code)", "not self.error", [_DR_PAIR]),
+ ("실패를 다 봤다고 적는다", D_TR, 'if self.status == "error" and self.complete:', "if False:", [_DR_PAIR]),
+ ("성공에 오류 글이 실린다", D_TR, 'if self.status == "ok" and (self.error or self.error_code):', "if False:", [_DR_PAIR]),
+ ("잘렸는데 까닭이 없어도 된다", D_TR, 'if self.status == "ok" and self.complete == bool(self.truncated_reason):', "if False:", [_DR_PAIR]),
+ ("그만 기다려도 git이 돈다", D_GIT, "                    proc.kill()\n", "                    pass\n", ["tests/infrastructure/test_git_reader.py::test_그만_기다리면_git도_죽는다"]),
+ ("CLI가 상한을 어댑터에 안 준다", D_MAIN, "seeds=seeds,\n                          limits=limits)", "seeds=seeds)", [_DC + "test_app의_상한이_어댑터와_문에_다_간다"]),
+ ("CLI가 app의 상한을 안 읽는다", D_MAIN, "    limits = load_app_config(args.config_root, env=env).tools\n", "    from src.config.schema_tools import ToolLimits\n    limits = ToolLimits()\n", [_DC + "test_app의_상한이_어댑터와_문에_다_간다", "tests/config/test_dead_settings.py::test_읽는_곳이_없는_설정_항목은_없다"]),
+ ("CLI의 감사가 stdout에 섞인다", D_MAIN, "print(json.dumps(record, ensure_ascii=False), file=sys.stderr)", "print(json.dumps(record, ensure_ascii=False))", [_DC + "test_읽은_것은_stdout에_감사는_stderr에_나온다"]),
+ ("CLI가 실패에도 0으로 끝난다", D_MAIN, 'return 0 if result.status == "ok" else 1', "return 0", [_DC + "test_거절도_JSON이고_종료_코드가_1이고_감사가_남는다"]),
+ ("CLI가 JSON이 아닌 인자에 죽는다", D_MAIN, "    except (ValueError, RecursionError):\n        params = args.params", "    except KeyError:\n        params = args.params", [_DC + "test_거절도_JSON이고_종료_코드가_1이고_감사가_남는다"]),
+ ("CLI의 감사가 재생 시각을 적는다", D_MAIN, "door = ToolDoor(limits, _wall_clock(args, env),", "door = ToolDoor(limits, _clock(args, env),", [_DC + "test_재생의_관측_시각은_뜬_시각이고_감사는_지금이다"]),
+ ("다른 명령이 상한을 준다", D_MAIN, "clock=clock, seeds=seeds)\n        code, services, flow_graph = tools.code", "clock=clock, seeds=seeds, limits=None)\n        code, services, flow_graph = tools.code", ["tests/toolkit/test_assemble.py::test_상한은_도구_쪽만_준다"]),
+]
+
+assert len(CASES) >= 2122, f"케이스가 {len(CASES)}개뿐이다 — 붙이려던 것이 안 붙었나"
 
 bad = []
 for label, path, old, new, tests in CASES:
