@@ -851,6 +851,7 @@ R3-1 ④ B는 관측되면 그때(10-13 원칙).
 | 1-3 보충 ✅ | 여는 목록 17개 | (사람 답 01-01) kafka 넷을 더 열고 `code.config`·`grep`·`read`를 닫는다(비밀값이 있다고 본다 — 값 가리기는 2단계); "프로세스마다 센다"를 설명에; 감사의 `rows`를 새 kafka 읽기에 맞춘다 | `toolkit/door`·`__main__` |
 | 1-3a ✅ | 틀린 `limit`과 넘은 `limit` | (사람 요청 01-01) 1 이상의 정수가 아닌 `limit`는 `bad_request`, 상한을 넘은 정수는 `rejected_limit` — 0을 보낸 쪽에 "줄여 다시"라고 하지 않는다 | `toolkit/door` |
 | 1-3b ✅ | 잘린 답의 다음 할 일, `tail`의 거짓 "다 봤다" | (사람 답 01-01) `kafka.tail`·`redis.scan`의 `complete=false` 안내를 따로; 파티션마다 나눠 읽어 `limit`를 못 채운 `tail`도 남은 것이 있으면 `truncated_reason` | `toolkit/door`·`infrastructure/kafka_inspector` |
+| 1-3c | 가짜 `tail`도 잘렸다고 말한다 | (사람 요청 01-01) `limit`를 채운 가짜 `tail`도 진짜처럼 `complete=false`, "끝에서 N건만" | `infrastructure/stubs` |
 
 
 
