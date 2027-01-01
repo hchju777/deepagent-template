@@ -1852,3 +1852,12 @@ PYTHONUTF8=1 python -m src case trace <케이스id> --trace output/traces --brie
     줄에 비밀번호도 있으므로, 답에 줄 원문이 안 실리는 것을 시험으로 고정한다.
   - 10번은 `324faf3`에 들어 있다: 상한을 주는 곳은 `toolkit/assemble.py`의 `open_site`와 `__main__.py`의 `cmd_tool` **함수** 둘만 허용하고, `ALLOWED`의 여섯 칸은 지웠다.
 - 방향: **1-3 보충**.
+
+## 도구의 문 — 틀린 `limit`과 넘은 `limit`을 가른다 (01-01, 사람) → 1-3a
+
+- 요청: `door.py`의 `_refusal`에서 `limit`가 1 이상의 정수가 아니면(0, 음수, 글자, 소수, true, null) `rejected_limit`이 아니라 `bad_request`. 상한을 넘은 정수는 지금처럼 `rejected_limit`.
+- 까닭: `rejected_limit`의 `next_step`이 "limit를 줄여 다시 부른다"라서, 0을 보낸 AI가 더 줄여서 다시 부른다.
+- 완료 기준: 0, -1, "5", 5.0, true, null은 `bad_request`, 상한 + 1은 `rejected_limit`, 둘 다 대상에 안 나감.
+- **코드 확인**(01-01): 1-3의 4번("`limit`가 1 이상 정수가 아니면 `rejected_limit`")을 바꾸는 것이다. `bad_request`의 `next_step`은 "error가 말하는 것을 고쳐 다시 부른다 — 그대로는 같은 답이다"이고, `error`는 "limit는 1 이상의 정수다 — 0"이라
+  둘이 맞는다. 어댑터의 범위 밖 `limit`도 1-2부터 `bad_request`라 문과 어댑터의 코드가 같아진다.
+- 방향: **1-3a**.
